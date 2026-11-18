@@ -98,7 +98,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
 
         // The prefix is optional; only the layer name needs the empty-name fallback.
         let name = format!("{}_{:04}_{}.{format}", if prefix.is_empty() { String::new() } else { sanitize(&prefix) }, index, sanitize(&l.name));
-        let (bytes, _warnings) = encode(&one, &name, save)?;
+        let (bytes, _warnings) = encode(&one, &name, save.clone())?;
         write(&name, &bytes)?;
         report.files.push(name);
     }

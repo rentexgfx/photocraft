@@ -583,6 +583,13 @@ impl Headless {
             if id == "file.export.renderVideo" {
                 return self.render_video(params, |_, _| true).map(Admitted::Done);
             }
+            if id == file_cmds::pdf_export::COMMAND {
+                let Filesystem::Workspace(workspace) = &self.filesystem else {
+                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
+                };
+                self.session.poll_jobs();
+                return crate::pdf_export::export_documents(&self.session, workspace, &params).map(Admitted::Done);
+            }
             authorize_engine_command(id, &params)?;
         }
         // Background jobs that finished since the last request (or batch step) are applied first.

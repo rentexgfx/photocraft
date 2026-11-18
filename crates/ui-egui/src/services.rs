@@ -4,7 +4,7 @@ use super::{
 };
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or PDF Options before starting another save";
 
 /// The format answers a save takes instead of asking: the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
@@ -12,13 +12,14 @@ pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG 
 /// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
 /// Compatibility: Preferences › File Handling decides).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
     pub dds: Option<photocraft_io::DdsOptions>,
     pub jpeg: Option<jpeg_options_ui::JpegChoice>,
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
+    pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
 }
 
 impl FormatChoices {
@@ -30,6 +31,7 @@ impl FormatChoices {
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pdf: photocraft_engine::file_cmds::PdfParams::parse(params, cmd).map_err(|e| e.to_string())?,
         })
     }
 
@@ -42,29 +44,38 @@ impl FormatChoices {
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pdf: photocraft_engine::file_cmds::PdfParams::parse(params, cmd).map_err(|e| e.to_string())?,
         })
     }
 
     /// The export settings with these answers applied.
-    pub fn apply(self, settings: ExportSettings) -> ExportSettings {
+    pub fn apply(&self, settings: ExportSettings, session: &photocraft_engine::Session, path: &str) -> Result<ExportSettings, String> {
         let settings = ExportSettings {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
+            pdf: if photocraft_engine::file_cmds::extension(path).is_some_and(|e| e == "pdf") {
+                self.pdf.as_ref().map(|p| p.resolve(session).map_err(|e| e.to_string())).transpose()?.or(settings.pdf.clone())
+            } else {
+                None
+            },
             ..settings
         };
         let settings = match self.tiff {
             Some(t) => t.apply(settings),
             None => settings,
         };
-        match self.jpeg {
+        Ok(match self.jpeg {
             Some(j) => j.apply(settings),
             None => settings,
-        }
+        })
     }
 
     /// Adds the answers to a recorded save step.
-    pub(crate) fn record(self, step: &mut Value) {
+    pub(crate) fn record(&self, step: &mut Value) {
+        if let Some(pdf) = &self.pdf {
+            pdf.record(step);
+        }
         if let Some(bits) = self.tga_bits {
             step["tgaBits"] = bits.bits().into();
         }
@@ -94,6 +105,8 @@ pub type ImportFn = Box<dyn Fn(&str, &[u8], &photocraft_io::ImportOptions) -> Re
 /// Encoder settings chosen in Export As (the file format comes from the name's extension).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportSettings {
+    /// Resolved PDF settings, shared by native/browser saves and automation.
+    pub pdf: Option<photocraft_io::pdf::PdfOptions>,
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
     /// JPEG chroma sampling: `true` is 4:2:0, `false` keeps full 4:4:4 colour detail.
@@ -152,6 +165,7 @@ pub struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         ExportSettings {
+            pdf: None,
             jpeg_quality: None,
             jpeg_chroma_subsampling: true,
             jpeg_format: photocraft_codecs::JpegFormat::Baseline,
@@ -180,7 +194,7 @@ impl ExportSettings {
     /// The IO export options these encoder settings select. Save As and Export As share this so
     /// a profile or metadata choice cannot be applied in one and forgotten in the other.
     pub fn io_options(&self) -> photocraft_io::ExportOptions {
-        let mut opts = photocraft_io::ExportOptions::default();
+        let mut opts = photocraft_io::ExportOptions { pdf: self.pdf.clone(), ..Default::default() };
         if let Some(q) = self.jpeg_quality {
             opts.encode.jpeg_quality = q;
         }
@@ -331,6 +345,9 @@ pub struct AutomationReadResult {
 /// Read bytes through the desktop control session's authorized read roots.
 pub type AutomationReadFn = Box<dyn FnMut(&str) -> Result<AutomationReadResult, String>>;
 
+/// Direct ordered PDF export through the connected session's write capability.
+pub type AutomationPdfFn = Box<dyn Fn(&photocraft_engine::Session, &Value) -> Result<Value, String>>;
+
 /// Write bytes through the desktop control session's authorized write root.
 pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
@@ -351,6 +368,7 @@ pub type AutomationAuthorizeFn = fn(&str, &Value) -> photocraft_engine::Result<(
 pub struct AutomationServices {
     pub read: Option<AutomationReadFn>,
     pub write: Option<AutomationWriteFn>,
+    pub pdf: Option<AutomationPdfFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub save: Option<SaveFileFn>,
     pub command: Option<AutomationCommandFn>,
@@ -578,6 +596,7 @@ pub struct Services {
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
     pub automation_write: Option<AutomationWriteFn>,
+    pub automation_pdf: Option<AutomationPdfFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
@@ -703,6 +722,7 @@ impl Services {
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_read = a.read;
         self.automation_write = a.write;
+        self.automation_pdf = a.pdf;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_save = a.save;
         self.automation_command = a.command;

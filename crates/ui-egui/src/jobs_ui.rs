@@ -670,6 +670,11 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.sync_views();
             crate::file_ui::print_status(app, result);
         }
+        JobOutcome::Done(ref result) if e.command == photocraft_engine::file_cmds::pdf_export::COMMAND => {
+            notices::io_result_warnings(app, result, tl!("PDF export"));
+            app.ui.status = tl!("PDF export finished").into();
+            app.ui.status_error = false;
+        }
         JobOutcome::Done(_) if cancelled_batch => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;

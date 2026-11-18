@@ -734,6 +734,13 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let write = workspace.clone().map(|workspace| {
         Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(|error| error.to_string())) as photocraft_ui_egui::AutomationWriteFn
     });
+    let pdf = workspace.clone().map(|workspace| {
+        Box::new(move |session: &photocraft_engine::Session, params: &serde_json::Value| {
+            crate::crash_guard::guard("PDF export", || {
+                photocraft_automation::pdf_export::export_documents(session, &workspace, params).map_err(|e| e.to_string())
+            })
+        }) as photocraft_ui_egui::AutomationPdfFn
+    });
     let open_pcraft = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| {
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
@@ -753,7 +760,7 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
             photocraft_automation::workspace::authorize_desktop_engine_command(id, params).map_err(|error| error.to_string())
         }) as photocraft_ui_egui::AutomationCommandFn
     });
-    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, save, command, authorize }
+    photocraft_ui_egui::AutomationServices { read, write, pdf, open_pcraft, save, command, authorize }
 }
 
 pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>) -> Services {
@@ -781,6 +788,7 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>) ->
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,
         automation_write: automation.write,
+        automation_pdf: automation.pdf,
         automation_open_pcraft: automation.open_pcraft,
         automation_save: automation.save,
         automation_command: automation.command,

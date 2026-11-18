@@ -26,6 +26,7 @@ pub mod budgets;
 pub mod files;
 pub mod headless;
 pub mod live;
+pub mod pdf_export;
 pub mod rpc;
 pub mod security;
 pub mod server;

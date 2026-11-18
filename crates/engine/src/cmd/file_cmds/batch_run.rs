@@ -256,7 +256,7 @@ fn process_outputs<'a>(
         f(scratch, out).map_err(FileFailure::from)
     };
     for (path, out) in outputs {
-        let r = process_one(raw_ppi, path, &out, save, ProcessOptions { format: None, written: Some(&written), ctx: None, input: None }, &run);
+        let r = process_one(raw_ppi, path, &out, save.clone(), ProcessOptions { format: None, written: Some(&written), ctx: None, input: None }, &run);
         match r {
             Ok(()) => {
                 written.record(&out, path);
@@ -312,7 +312,7 @@ pub(super) fn process_document_copies(
         let input = InputPolicy { prepare: &prepare, notices: &notices };
         let run = |scratch: &mut Session, out: &str| f(scratch, out).map_err(FileFailure::from);
         let options = ProcessOptions { format: Some(&ext), written: Some(&written), ctx: None, input: Some(&input) };
-        match process_one(s.prefs().raw_defaults.resolution, &path, &out, save, options, &run) {
+        match process_one(s.prefs().raw_defaults.resolution, &path, &out, save.clone(), options, &run) {
             Ok(()) => {
                 written.record(&out, &path);
                 files.push(out);
@@ -547,7 +547,7 @@ fn process_batch_outputs_with(
             raw_ppi,
             path,
             out,
-            save,
+            save.clone(),
             ProcessOptions { format: Some(format), written: check_duplicates.then_some(&written), ctx: Some(ctx), input },
             f,
         );
@@ -1101,7 +1101,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     match saved {
                         Some(doc) if scratch.active().is_none_or(|d| d.doc.id != doc.id) => {
                             validate_result(scratch, &doc)?;
-                            let warnings = save_batch_doc(&doc, out, &encode_format, save, ctx)?;
+                            let warnings = save_batch_doc(&doc, out, &encode_format, save.clone(), ctx)?;
                             record_export_warnings(scratch, out, warnings);
                             Ok(true)
                         }
@@ -1123,7 +1123,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 result
             };
             let mut result = process_batch_outputs_with(
-                BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates },
+                BatchRun { raw_ppi, format: &format, save: save.clone(), policy: &policy, input: Some(&input), check_duplicates },
                 outputs,
                 ctx,
                 &run,
@@ -1252,7 +1252,7 @@ fn batch_open_documents(
                 None => s.documents().iter().find(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?.doc.clone(),
             };
             let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-            save_doc_as(&doc, out, &ext, save)?;
+            save_doc_as(&doc, out, &ext, save.clone())?;
             written.record(out, path);
             files.push(out.clone());
             Ok(())

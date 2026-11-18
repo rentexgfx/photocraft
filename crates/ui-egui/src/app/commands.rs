@@ -6,6 +6,9 @@ use super::{
 impl PhotocraftApp {
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.pdf_options.is_some() && !crate::shortcuts::NAV_COMMANDS.contains(&id) {
+            return Err(crate::SAVE_OPTIONS_OPEN.into());
+        }
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
@@ -59,6 +62,16 @@ impl PhotocraftApp {
         result
     }
 
+    /// The control channel must never fall back to the ambient PDF writer.
+    pub(crate) fn export_pdf_automation(&mut self, params: Value) -> Result<Value, String> {
+        let export = self.services.automation_pdf.as_ref().ok_or("PDF export requires automation write authority")?;
+        let result = export(&self.session, &params)?;
+        let id = photocraft_engine::file_cmds::pdf_export::COMMAND;
+        photocraft_engine::actions_cmds::note_automation_step(&mut self.session, id, &params);
+        self.session.journal.push((id.into(), params));
+        Ok(result)
+    }
+
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
@@ -74,6 +87,9 @@ impl PhotocraftApp {
             self.ui.symmetry_transform = None;
         }
         let clip_read = std::mem::take(&mut self.clip_read_for_paste);
+        if id == photocraft_engine::file_cmds::pdf_export::COMMAND && (self.automation_input || self.session.authorize.is_some()) {
+            return self.export_pdf_automation(params);
+        }
         if self.automation_input
             && let Some(authorize) = self.services.automation_command.as_ref()
         {

@@ -823,6 +823,19 @@ impl AuthorizedWorkspace {
 }
 
 impl ExportSequence {
+    /// Probe through the held write capability, including dangling links.
+    pub(crate) fn exists(&self, name: &str) -> Result<bool, AutomationError> {
+        let relative = relative_path(name)?;
+        if relative.components().count() != 1 {
+            return Err(path_error(name, "export filename must be a single component"));
+        }
+        match self.dir.symlink_metadata(relative) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(file_error("inspect export", name, e)),
+        }
+    }
+
     /// Create `name` (a single path component) in the export directory and write `bytes` to
     /// it. An existing entry of that name, link or file, is a collision and is refused.
     pub(crate) fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), AutomationError> {

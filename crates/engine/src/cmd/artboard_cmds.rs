@@ -741,7 +741,7 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let mut files = Vec::new();
     for (one, name) in boards.iter().zip(artboard_file_stems(&prefix, &names, HYPHENATED_FORMATS.contains(&format.as_str()))) {
         let path = join(&dir, &format!("{name}.{format}"));
-        save_doc(one, &path, save)?;
+        save_doc(one, &path, save.clone())?;
         files.push(path);
     }
     if files.is_empty() {

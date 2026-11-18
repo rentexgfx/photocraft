@@ -8,8 +8,13 @@ use photocraft_doc::Document;
 
 use crate::{ExportResult, IoError};
 
+mod print;
 mod shapes;
 mod text;
+pub use print::{
+    PdfOptions, PdfStandard, export as export_print, export_documents as export_print_documents, export_documents_scoped as export_print_documents_scoped,
+    validate as validate_print,
+};
 
 /// Neutral page records and PDF syntax are owned by craft-pdf; this module only maps the
 /// PhotoCraft document to those records and supplies its product-level cancellation policy.

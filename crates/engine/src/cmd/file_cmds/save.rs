@@ -11,7 +11,7 @@ pub fn tiff_would_write_layers(doc: &Document) -> bool {
 /// What a headless save writes beyond the format: JPEG quality and format, TIFF layers, Targa
 /// bits, DPX bits, DDS compression and mipmaps, PSD previews, the PSD merged image and the
 /// `.pcraft` full-size composite.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct SaveOpts {
     /// Photoshop's 0–12 JPEG scale.
     pub quality: Option<f64>,
@@ -39,6 +39,7 @@ pub(crate) struct SaveOpts {
     /// PDF: spot channels as overprinting Separation plates (`"pdfSpotPlates"`); on unless the
     /// params say `false`.
     pub pdf_spot_plates: bool,
+    pub pdf: Option<std::sync::Arc<(super::PdfParams, crate::color_cmds::ColorSettings)>>,
     /// PSD/PSB: embed the thumbnail resource (Preferences › File Handling › Image Previews).
     pub image_previews: bool,
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
@@ -64,6 +65,7 @@ impl Default for SaveOpts {
             tiff_pyramid: false,
             dds: photocraft_io::DdsOptions::default(),
             pdf_spot_plates: true,
+            pdf: None,
             image_previews: true,
             psd_maximize_compatibility: true,
             pcraft_full_composite: false,
@@ -93,6 +95,7 @@ impl SaveOpts {
             tiff_pyramid: tiff_bool_param(p, "tiffPyramid", cmd)?.unwrap_or(false),
             dds: dds_param(p, cmd)?.unwrap_or_default(),
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
+            pdf: super::PdfParams::parse(p, cmd)?.map(|request| std::sync::Arc::new((request, s.color.settings.clone()))),
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
@@ -245,12 +248,18 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<(Vec<u8>, Vec<String>)> {
     crate::allocation::checkpoint("saving document")?;
     let save = save.into();
+    let pdf = if super::extension(path).is_some_and(|e| e == "pdf") {
+        save.pdf.as_ref().map(|request| request.0.resolve_document(doc, &request.1)).transpose()?
+    } else {
+        None
+    };
     let mut opts = photocraft_io::ExportOptions {
         tiff_layers: save.tiff_layers,
         tiff_transparency: save.tiff_transparency,
         preserve_alpha: save.preserve_alpha,
         tga_bits: save.tga_bits,
         pdf_spot_plates: save.pdf_spot_plates,
+        pdf,
         image_previews: save.image_previews,
         psd_maximize_compatibility: save.psd_maximize_compatibility,
         pcraft_full_composite: save.pcraft_full_composite,

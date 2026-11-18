@@ -195,6 +195,17 @@ fn write_path_elements(out: &mut String, elements: &[photocraft_text::render::Pa
 }
 
 fn layout_ops(layer: &TextLayer, mode: ColorMode, layout: &photocraft_text::TextLayout, selection_font: &super::SelectionFont) -> Option<Vec<ContentOp>> {
+    let mut out = layout_paths(layer, mode, layout)?;
+    selection_ops(&mut out, layer, layout, selection_font)?;
+    Some(out)
+}
+
+/// Print delivery needs only painted outlines, without a font or character-code limit.
+pub(super) fn outline_ops(prepared: &PreparedText<'_>, mode: ColorMode) -> Option<Vec<ContentOp>> {
+    layout_paths(prepared.layer, mode, &prepared.layout)
+}
+
+fn layout_paths(layer: &TextLayer, mode: ColorMode, layout: &photocraft_text::TextLayout) -> Option<Vec<ContentOp>> {
     if !layout_checks(layer, mode, layout) {
         return None;
     }
@@ -240,7 +251,6 @@ fn layout_ops(layer: &TextLayer, mode: ColorMode, layout: &photocraft_text::Text
         }));
     }
 
-    selection_ops(&mut out, layer, layout, selection_font)?;
     Some(out)
 }
 

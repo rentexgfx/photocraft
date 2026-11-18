@@ -2735,3 +2735,24 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     shift_right(&mut app, &ctx, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
 }
+
+#[test]
+fn direct_pdf_export_uses_only_the_capability_service_and_requires_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    app.run("file.new", json!({"width":8,"height":8})).unwrap();
+    let command = photocraft_engine::file_cmds::pdf_export::COMMAND;
+    let params = json!({"documents":[{"document":app.session.active().unwrap().doc.id.0}],"path":"never-ambient.pdf"});
+    let refused = call(&mut app, &ctx, "engine.execute", json!({"command":command,"params":params}));
+    assert_eq!(refused["ok"], false);
+    assert!(refused["error"].as_str().unwrap().contains("write authority"));
+    app.services.automation_command = Some(Box::new(|_, _| Err("ambient file commands stay denied".into())));
+    let expected = params.clone();
+    app.services.automation_pdf = Some(Box::new(move |_, p| {
+        assert_eq!(p, &expected);
+        Ok(json!({"files":["scoped.pdf"],"pages":1,"warnings":[]}))
+    }));
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command":command,"params":params}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(app.session.journal.iter().filter(|(id, _)| id == command).count(), 1);
+}

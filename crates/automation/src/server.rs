@@ -225,6 +225,25 @@ pub struct SaveParams {
     /// (a Multichannel document as plates alone). On by default; false writes the image only.
     #[serde(default, rename = "pdfSpotPlates")]
     pub pdf_spot_plates: Option<bool>,
+    /// PDF standard: none or x4-2008. Explicit options preserve transparency by default.
+    #[serde(default, rename = "pdfStandard")]
+    pub pdf_standard: Option<String>,
+    /// PDF process colors: document, rgb, cmyk or gray.
+    #[serde(default, rename = "pdfColorMode")]
+    pub pdf_color_mode: Option<String>,
+    /// Destination ICC profile identifier. Automation does not read profile file paths.
+    #[serde(default, rename = "pdfDestinationProfile")]
+    pub pdf_destination_profile: Option<String>,
+    /// PDF/X-4 printer output-condition profile identifier.
+    #[serde(default, rename = "pdfOutputProfile")]
+    pub pdf_output_profile: Option<String>,
+    #[serde(default, rename = "pdfTransparency")]
+    pub pdf_transparency: Option<bool>,
+    #[serde(default, rename = "pdfIncludeVectors")]
+    pub pdf_include_vectors: Option<bool>,
+    /// Downsample only, in PPI; unset retains document resolution.
+    #[serde(default, rename = "pdfRasterPpi")]
+    pub pdf_raster_ppi: Option<f32>,
     /// .pcraft: request the flattened document at its canvas size as `composite/full.png`.
     /// The save may omit it; check the manifest's `full_composite` member. Off by default.
     #[serde(default, rename = "pcraftFullComposite")]
@@ -1265,6 +1284,38 @@ impl PhotocraftMcp {
             Some((_, Some(c))) => Some(c),
             Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
+        if p.pdf_raster_ppi.is_some_and(|value| !value.is_finite()) {
+            return Ok(fail("`pdfRasterPpi` must be finite"));
+        }
+        let mut pdf_params = json!({});
+        for (key, value) in [
+            ("pdfStandard", &p.pdf_standard),
+            ("pdfColorMode", &p.pdf_color_mode),
+            ("pdfDestinationProfile", &p.pdf_destination_profile),
+            ("pdfOutputProfile", &p.pdf_output_profile),
+        ] {
+            if let Some(value) = value {
+                pdf_params[key] = json!(value);
+            }
+        }
+        if let Some(value) = p.pdf_transparency {
+            pdf_params["pdfTransparency"] = json!(value);
+        }
+        if let Some(value) = p.pdf_include_vectors {
+            pdf_params["pdfIncludeVectors"] = json!(value);
+        }
+        if let Some(value) = p.pdf_raster_ppi {
+            pdf_params["pdfRasterPpi"] = json!(value);
+        }
+        let pdf_request = match photocraft_engine::file_cmds::PdfParams::parse(&pdf_params, "save") {
+            Ok(request) => request,
+            Err(error) => return Ok(fail(error.to_string())),
+        };
+        if let Some(request) = &pdf_request
+            && let Err(error) = request.validate_automation()
+        {
+            return Ok(fail(error.to_string()));
+        }
         if let Some(b) = self.bridge_client() {
             // The bridge forwards to the running app's `app.save`, which takes only an optional
             // path (without one it writes back to the document's own layered file, as headless
@@ -1288,6 +1339,9 @@ impl PhotocraftMcp {
                 return Ok(fail(format!("bridge mode saves with the app's current settings; `{}` need headless mode", unsupported.join("`, `"))));
             }
             let mut params = json!({});
+            if let Some(request) = &pdf_request {
+                request.record(&mut params);
+            }
             if let Some(path) = p.path {
                 params["path"] = json!(path);
             }
@@ -1326,6 +1380,22 @@ impl PhotocraftMcp {
                     ..Default::default()
                 };
                 opts.encode.dpx_bits = dpx_bits;
+                if let Some(request) = &pdf_request {
+                    let state = match p.index {
+                        Some(index) => h.session.documents().get(index),
+                        None => h.session.active(),
+                    }
+                    .ok_or_else(|| AutomationError::BadRequest("PDF save document was not found".into()))?;
+                    let extension = p
+                        .format
+                        .as_ref()
+                        .map(|f| f.trim_start_matches('.').to_ascii_lowercase())
+                        .or_else(|| p.path.as_deref().or(state.path.as_deref()).and_then(photocraft_engine::file_cmds::extension));
+                    if extension.as_deref() == Some("pdf") {
+                        opts.pdf =
+                            Some(request.resolve_document(&state.doc, &h.session.color.settings).map_err(|e| AutomationError::BadRequest(e.to_string()))?);
+                    }
+                }
                 if let Some(c) = tiff_compression {
                     opts.encode.tiff_compression = c;
                 }
@@ -1369,6 +1439,51 @@ pub fn render_document_png(doc: &photocraft_doc::Document, max_side: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_pdf_print_options_use_the_selected_document_and_preserve_the_master() {
+        let root = std::env::temp_dir().join(format!("photocraft-pdf-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mcp = PhotocraftMcp::headless_with_workspace(AuthorizedWorkspace::new(None, Some(&root)).unwrap());
+        mcp.headless_op(|h| {
+            use photocraft_color::{ColorMode, SampleType};
+            use photocraft_doc::{Document, Size};
+            h.session.add_document(Document::new("Gray master", Size { width: 2, height: 2 }, ColorMode::Grayscale, SampleType::U16), None);
+            h.session.add_document(Document::new("Other tab", Size { width: 2, height: 2 }, ColorMode::Rgb, SampleType::F32), None);
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let params = serde_json::from_value(json!({
+            "index":0,"path":"print.pdf","pdfStandard":"x4-2008","pdfColorMode":"document",
+            "pdfTransparency":true,"pdfIncludeVectors":true,"pdfRasterPpi":300
+        }))
+        .unwrap();
+        let result = mcp.save_impl(params).await.unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let bytes = std::fs::read(root.join("print.pdf")).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.6"));
+        assert!(bytes.windows(8).any(|s| s == b"GTS_PDFX"));
+        let params = serde_json::from_value(json!({
+            "index":0,"path":"image.png","pdfStandard":"x4-2008","pdfOutputProfile":"missing-profile"
+        }))
+        .unwrap();
+        let result = mcp.save_impl(params).await.unwrap();
+        assert_ne!(result.is_error, Some(true), "PDF profiles must not affect PNG: {result:?}");
+        mcp.headless_op(|h| {
+            assert_eq!(h.session.active().unwrap().doc.name, "Other tab");
+            assert!(h.session.documents().iter().all(|state| state.path.is_none()));
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        drop(mcp);
+        std::fs::remove_file(root.join("print.pdf")).unwrap();
+        std::fs::remove_file(root.join("image.png")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn command_rows_keep_bare_and_wrapped_replies_compatible() {

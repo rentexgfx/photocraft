@@ -108,6 +108,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if !continuation && !crate::menus::modal_allows(app, id) {
         return err("command is unavailable while a modal dialog is open");
     }
+    // Only this direct request uses capabilities; nested engine actions keep their refusal.
+    if id == photocraft_engine::file_cmds::pdf_export::COMMAND {
+        return run_waiting(app, wait, |app| app.export_pdf_automation(params));
+    }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {

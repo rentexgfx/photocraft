@@ -213,6 +213,8 @@ impl PhotocraftApp {
             discard: None,
             file_dialog: None,
             tiff_options: None,
+            pdf_options: None,
+            pdf_remembered: photocraft_engine::file_cmds::PdfParams { standard: photocraft_io::pdf::PdfStandard::X4, ..Default::default() },
             tiff_remembered: Default::default(),
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
