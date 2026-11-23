@@ -83,8 +83,17 @@ pub(super) fn prepare<'a>(layer: &'a TextLayer, mode: ColorMode, dpi: f32) -> Op
     if layer.text.is_empty() {
         return Some(PreparedText { layer, layout: photocraft_text::TextLayout::default() });
     }
-    let mut engine = photocraft_text::TextEngine::new();
+    // Use the same installed and registered faces as PSD import and the editor.
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let layout = engine.layout(layer, dpi);
+    // A PSD can supply the original pixels even when the face used to draw them is missing.
+    if layer.psd_raw.is_some()
+        && layout.styles.iter().any(|style| !style.font_family.is_empty() && !engine.has_family(&style.font_family))
+        && layer.cache.as_ref().is_some_and(|cache| !cache.content_bounds().is_empty())
+    {
+        return None;
+    }
+    drop(engine);
     layout_checks(layer, mode, &layout).then_some(PreparedText { layer, layout })
 }
 
@@ -217,7 +226,8 @@ fn layout_paths(layer: &TextLayer, mode: ColorMode, layout: &photocraft_text::Te
         let style = layout.styles.get(glyph.style as usize)?;
         let color = style.color.in_mode(mode);
         let fill = device_color(&color, mode)?;
-        out.push(ContentOp::Path(ContentPath { elements: path_elements(&glyph.elements)?, fill: Some((fill, ContentFillRule::EvenOdd)), stroke: None }));
+        // Match the text rasterizer's winding rule so overlapping glyph contours stay filled.
+        out.push(ContentOp::Path(ContentPath { elements: path_elements(&glyph.elements)?, fill: Some((fill, ContentFillRule::NonZero)), stroke: None }));
     }
 
     for d in &layout.decorations {
@@ -319,6 +329,30 @@ mod tests {
     use photocraft_geom::Affine;
 
     #[test]
+    fn export_uses_the_editor_font_registry() {
+        use photocraft_text::fonts::JETBRAINS_MONO_REGULAR;
+
+        let family = "PDF export test registered mono";
+        {
+            let mut engine = photocraft_text::shared().lock().unwrap();
+            assert!(!engine.register_font_data_as(JETBRAINS_MONO_REGULAR.to_vec(), family).is_empty());
+        }
+        let layer = TextLayer { text: "WWW iii".into(), font_family: family.into(), ..Default::default() };
+        let prepared = prepare(&layer, ColorMode::Rgb, 300.0).unwrap();
+        assert_eq!(prepared.layout.faces[0].font.data.as_ref(), JETBRAINS_MONO_REGULAR.as_slice());
+    }
+
+    #[test]
+    fn missing_psd_font_preserves_saved_pixels() {
+        let mut layer = TextLayer { text: "Appearance from PSD".into(), font_family: "PDF test unavailable family".into(), ..Default::default() };
+        let format = photocraft_color::PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U8, true);
+        photocraft_text::TextEngine::new().render_layer(&mut layer, 72.0, format);
+        assert!(prepare(&layer, ColorMode::Rgb, 72.0).is_some());
+        layer.psd_raw = Some(Vec::new().into());
+        assert!(prepare(&layer, ColorMode::Rgb, 72.0).is_none());
+    }
+
+    #[test]
     fn embedding_restrictions_refuse_outlines() {
         let original = photocraft_text::fonts::INTER_REGULAR.as_slice();
         assert!(outlines_permitted(original, 0));
@@ -355,7 +389,7 @@ mod tests {
         assert!(ops.contains("0 0.5 1 rg"));
         assert!(ops.contains(" m\n"));
         assert!(ops.contains(" c\n"));
-        assert!(ops.contains("h\nf*\n"));
+        assert!(ops.contains("h\nf\n"));
         assert!(ops.contains("BT\n3 Tr\n"));
         assert!(ops.contains("/FSelect"));
         assert!(ops.contains("> Tj\nEMC\n"));

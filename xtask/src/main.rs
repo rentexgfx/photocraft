@@ -7,6 +7,7 @@ mod corpus;
 mod corpus_pins;
 mod i18n_report;
 mod ico;
+mod install_local;
 mod layers;
 mod panel_commands;
 mod perf;
@@ -54,6 +55,7 @@ commands:
                   regenerate docs/scorecard.md (--check: fail if it is stale)
   version [set X.Y.Z[-pre]]
                   print the workspace version, or set it (Cargo.toml + Cargo.lock)
+  install-local   build and replace the installed PhotoCraft (Windows MSI or Linux DEB/RPM)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
   psd-write-oracle <recipes.json> <corpus-dir> <photocraft-cli> <new-output-dir>
@@ -77,6 +79,7 @@ fn main() -> ExitCode {
         Some("perf") => perf::run(&root(), &rest),
         Some("scorecard") => scorecard::run(&root(), &rest),
         Some("version") => version::run(&root(), &rest),
+        Some("install-local") => install_local::run(&root(), &rest),
         Some("ico") => ico::run(&rest),
         Some("psd-write-oracle") => psd_write_oracle::run(&root(), &rest),
         Some("-h" | "--help" | "help") | None => {

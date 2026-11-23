@@ -6,7 +6,7 @@ use photocraft_doc::{Fill, FillRule, LineCap, LineJoin, PathOp, ShapeLayer, Stro
 
 /// Convert a directly representable PhotoCraft shape to neutral vector geometry.
 pub(super) fn shape_content(layer: &ShapeLayer, mode: ColorMode) -> Option<ContentPath> {
-    if layer.has_soft_mask() || layer.path.inverted || layer.path.subpaths.len() != 1 {
+    if layer.has_soft_mask() || layer.path.inverted || layer.path.subpaths.is_empty() {
         return None;
     }
     if layer.fill.is_none() && layer.stroke.is_none() {
@@ -65,22 +65,28 @@ pub(super) fn shape_content(layer: &ShapeLayer, mode: ColorMode) -> Option<Conte
             dash_offset: f64::from(stroke.dash_offset * stroke.width),
         });
     }
-    let subpath = layer.path.subpaths.first()?;
-    if !subpath.closed || subpath.knots.len() < 2 || subpath.op != PathOp::Combine {
-        return None;
-    }
-    let first = subpath.knots.first()?;
-    if !point_finite(first.anchor) {
-        return None;
-    }
-    let mut elements = vec![PathElement::MoveTo([first.anchor.x, first.anchor.y])];
-    for segment in subpath.segments() {
-        if segment.iter().any(|p| !point_finite(*p)) {
+    // PDF fills one compound path at a time. Joined contours share a winding rule;
+    // separate fill components require PhotoCraft's boolean path operations.
+    let mut elements = Vec::new();
+    for (index, subpath) in layer.path.subpaths.iter().enumerate() {
+        if subpath.knots.len() < 2 || (fill_color.is_some() && index > 0 && subpath.op != PathOp::Join) {
             return None;
         }
-        elements.push(PathElement::CubicTo([segment[1].x, segment[1].y], [segment[2].x, segment[2].y], [segment[3].x, segment[3].y]));
+        let first = subpath.knots.first()?;
+        if !point_finite(first.anchor) {
+            return None;
+        }
+        elements.push(PathElement::MoveTo([first.anchor.x, first.anchor.y]));
+        for segment in subpath.segments() {
+            if segment.iter().any(|p| !point_finite(*p)) {
+                return None;
+            }
+            elements.push(PathElement::CubicTo([segment[1].x, segment[1].y], [segment[2].x, segment[2].y], [segment[3].x, segment[3].y]));
+        }
+        if subpath.closed {
+            elements.push(PathElement::Close);
+        }
     }
-    elements.push(PathElement::Close);
     Some(ContentPath { elements, fill: fill_color, stroke: stroke_command })
 }
 
@@ -133,15 +139,36 @@ mod tests {
     }
 
     #[test]
-    fn rejects_open_path_and_mismatched_mode() {
-        let mut layer = ShapeLayer {
-            fill: Some(Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
-            path: Path::new(vec![Subpath::polyline(&[(0.0, 0.0), (1.0, 1.0)])]),
+    fn open_path_stays_open_when_stroked() {
+        let layer = ShapeLayer {
+            stroke: Some(photocraft_doc::ShapeStroke::default()),
+            path: Path::new(vec![Subpath::polyline(&[(10.0, 20.0), (30.0, 40.0)])]),
             ..Default::default()
         };
-        assert!(shape_path(&layer, ColorMode::Rgb).is_none());
-        layer.path.subpaths[0].closed = true;
+        let pdf = shape_path(&layer, ColorMode::Rgb).unwrap();
+        assert!(pdf.ends_with("10 20 m\n10 20 30 40 30 40 c\nS\n"));
         assert!(shape_path(&layer, ColorMode::Cmyk).is_none());
+    }
+
+    #[test]
+    fn joined_contours_share_one_fill() {
+        let mut layer = ShapeLayer {
+            fill: Some(Fill::Solid(photocraft_color::Color::BLACK)),
+            path: Path {
+                fill_rule: FillRule::EvenOdd,
+                subpaths: vec![
+                    Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]),
+                    Subpath::polygon(&[(4.0, 1.0), (9.0, 1.0), (9.0, 6.0)]).with_op(PathOp::Join),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let pdf = shape_path(&layer, ColorMode::Rgb).unwrap();
+        assert_eq!(pdf.matches("h\n").count(), 2);
+        assert!(pdf.ends_with("f*\n"));
+        layer.path.subpaths[1].op = PathOp::Combine;
+        assert!(shape_path(&layer, ColorMode::Rgb).is_none());
     }
 
     #[test]

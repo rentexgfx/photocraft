@@ -157,8 +157,8 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     };
     let mut p = json!({"x":x,"y":y,"width":x1.saturating_sub(x),"height":y1.saturating_sub(y),"shape":shape,"sides":app.ui.frame_tool.sides.clamp(3,100)});
     if shape == "custom" {
-        let name = app.ui.presets_ui.shape();
-        if let Some(sh) = photocraft_engine::presets::shapes::all_groups(&app.session).iter().flat_map(|g| &g.items).find(|s| s.name == name) {
+        let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+        if let Some((_, sh)) = app.ui.presets_ui.selected_shape(&groups) {
             p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
         }
     }

@@ -1,6 +1,6 @@
 # PDF vector export
 
-Updated 2026-11-17 for open-document PDF export.
+Updated 2026-11-19 for installed-font and outline fidelity.
 
 ## Print delivery
 
@@ -23,14 +23,16 @@ documents are accepted. Optional PPI reduces raster resolution only, without ups
 changing physical page dimensions or vector coordinates. Bleed, crop marks and PDF/X-1a
 are outside this version.
 
-Supported solid shapes/strokes and text outlines remain vector even with an ICC
+Supported solid shapes, open strokes, joined contours and text outlines remain vector even with an ICC
 profile, interleaved with independent Normal-blend raster runs in their original paint order.
 Ordinary unit-opacity pass-through groups and Normal groups containing only independent
 Normal content preserve their children's vectors. Normal images, Smart Objects and individually
 rasterized shapes/text do not block supported vectors beneath them when transparency and the
 source color profile are retained. Groups used as clipping bases or containing clipped children
-retain their compositing boundary. Text outlines need no embedded font or 255-character
-selection font. Unsupported styling, font permissions, masks/effects and group isolation can
+retain their compositing boundary. Text outlines use the editor’s installed and registered faces, document geometry, and nonzero
+winding to preserve overlapping strokes within glyphs. They need no embedded font or
+255-character selection font. Imported type with unavailable fonts uses the saved PSD pixels
+when available. Unsupported styling, font permissions, masks/effects and group isolation can
 still require rasterization, with a warning naming up to 32 affected layers. Only backdrop-dependent
 operations force the prefix beneath them into the composite. When color-profile conversion would change transparent blending, that prefix is
 composited in source space before conversion. With transparency disabled, the affected stack stays flattened over white and only

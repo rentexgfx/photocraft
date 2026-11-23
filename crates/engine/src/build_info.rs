@@ -7,6 +7,8 @@
 //! - `PHOTOCRAFT_BUILD_SHA`: the git commit (any length; shown shortened to 9 characters)
 //! - `PHOTOCRAFT_BUILD_DATE`: the build date, conventionally `YYYY-MM-DD`
 //!
+//! - `PHOTOCRAFT_LOCAL_BUILD`: the date and sequence number from `cargo xtask install-local`
+//!
 //! Without them (a plain `cargo build`) the build reports itself as a dev build. Nothing here
 //! shells out to git, so builds work from a source tarball and for wasm.
 
@@ -31,9 +33,10 @@ pub fn short_sha() -> Option<&'static str> {
     git_sha().map(|s| &s[..s.len().min(9)])
 }
 
-/// `0.1.0 (3f2a9c1d0, 2026-10-01)`, or `0.1.0 (dev build)` without provenance.
+/// Workspace version followed by the available commit and date or local build label.
 pub fn long_version() -> String {
-    format_long(VERSION, short_sha(), build_date())
+    let local_build = option_env!("PHOTOCRAFT_LOCAL_BUILD").map(str::trim).filter(|s| !s.is_empty());
+    format_long(VERSION, short_sha(), local_build.or_else(build_date))
 }
 
 /// [`long_version`] worked out once, for a `&'static str` such as clap's `version`.
@@ -61,6 +64,7 @@ mod tests {
         assert_eq!(format_long("1.2.3", Some("abc"), None), "1.2.3 (abc)");
         assert_eq!(format_long("1.2.3", None, Some("2026-10-01")), "1.2.3 (2026-10-01)");
         assert_eq!(format_long("1.2.3-rc.1", None, None), "1.2.3-rc.1 (dev build)");
+        assert_eq!(format_long("1.2.3", Some("abc"), Some("19.11.2026 Build 12")), "1.2.3 (abc, 19.11.2026 Build 12)");
     }
 
     #[test]
@@ -68,6 +72,9 @@ mod tests {
         assert!(!VERSION.is_empty());
         assert!(long_version().starts_with(VERSION));
         assert_eq!(long_version_static(), long_version());
+        if let Some(label) = option_env!("PHOTOCRAFT_LOCAL_BUILD").map(str::trim).filter(|s| !s.is_empty()) {
+            assert!(long_version().ends_with(&format!("{label})")));
+        }
         if let Some(s) = short_sha() {
             assert!(s.len() <= 9);
         }

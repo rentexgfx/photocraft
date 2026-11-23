@@ -824,6 +824,7 @@ pub fn applies(tool: Tool) -> bool {
             // Sample Size and Copy Color (#11747).
             | Tool::Eyedropper
             | Tool::ContentAwareMove
+            | Tool::CustomShape
             // The layer or selection menu, where measured (#12577).
             | Tool::RedEye
     ) || path_menu(tool)
@@ -906,7 +907,9 @@ pub fn selection_rows(has_selection: bool) -> &'static [Row] {
 
 /// The rows of an open menu.
 pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
-    if menu.crop.is_some() {
+    if is_shape_picker(menu) {
+        &[]
+    } else if menu.crop.is_some() {
         // Built per menu: [`crop_rows`].
         &[]
     } else if menu.guide {
@@ -1412,7 +1415,7 @@ pub fn open_at(app: &mut PhotocraftApp, ctx: &Context, tool: Tool, pos: [f32; 2]
     // The Eyedropper reads the colour now, under the right-click: all layers, with the Sample
     // Size, whatever its Sample setting (#11747). Picking a row later copies this colour.
     let color = if tool == Tool::Eyedropper && !text && !type_layer { doc.and_then(|d| crate::canvas::composite_color(app, d[0], d[1])) } else { None };
-    app.ui.canvas_tool_menu = Some(CanvasToolMenu {
+    let menu = CanvasToolMenu {
         pos,
         tool,
         has_selection,
@@ -1433,8 +1436,9 @@ pub fn open_at(app: &mut PhotocraftApp, ctx: &Context, tool: Tool, pos: [f32; 2]
         color,
         inside_selection,
         point,
-    });
-    crate::canvas_popup::mark_open(ctx, menu_id());
+    };
+    crate::canvas_popup::mark_open(ctx, popup_id(&menu));
+    app.ui.canvas_tool_menu = Some(menu);
     true
 }
 
@@ -1788,6 +1792,10 @@ fn menu_id() -> egui::Id {
     egui::Id::unique("canvas-selection-menu")
 }
 
+fn popup_id(menu: &CanvasToolMenu) -> egui::Id {
+    if is_shape_picker(menu) { menu_id().with("shape-picker") } else { menu_id() }
+}
+
 pub fn show(app: &mut PhotocraftApp, ctx: &Context) {
     let Some(mut menu) = app.ui.canvas_tool_menu.clone() else { return };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -1814,13 +1822,18 @@ pub fn show(app: &mut PhotocraftApp, ctx: &Context) {
             menu.type_shape = fresh;
         }
     }
-    let id = menu_id();
+    let id = popup_id(&menu);
     let screen = ctx.content_rect();
-    let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::vec2(210.0, 140.0), |r| r.size());
+    let size = menu_size(ctx, &menu);
     let pos = egui::pos2(menu.pos[0].min(screen.right() - size.x).max(screen.left()), menu.pos[1].min(screen.bottom() - size.y).max(screen.top()));
     let mut selected = None;
+    let mut picked_shape = false;
     let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         egui::Frame::menu(ui.style()).show(ui, |ui| {
+            if is_shape_picker(&menu) {
+                picked_shape = crate::preset_panels::shape_picker_grid(app, ui);
+                return;
+            }
             let t = crate::theme::Tokens::get(ui.ctx());
             let v = &mut ui.style_mut().visuals;
             v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
@@ -1887,7 +1900,9 @@ pub fn show(app: &mut PhotocraftApp, ctx: &Context) {
             });
         });
     });
-    if let Some(command) = selected {
+    if picked_shape {
+        app.ui.canvas_tool_menu = None;
+    } else if let Some(command) = selected {
         choose(app, ctx, &command);
     } else if crate::canvas_popup::outside_pressed(ctx, id, area.response.rect) {
         app.ui.canvas_tool_menu = None;
@@ -1903,15 +1918,25 @@ pub fn show(app: &mut PhotocraftApp, ctx: &Context) {
 /// outside-click dismissal in the click handler.
 pub fn menu_rect_if_open(app: &PhotocraftApp, ctx: &Context) -> Option<egui::Rect> {
     let menu = app.ui.canvas_tool_menu.as_ref()?;
-    let id = menu_id();
     let screen = ctx.content_rect();
-    let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::vec2(210.0, 140.0), |r| r.size());
+    let size = menu_size(ctx, menu);
     let pos = egui::pos2(menu.pos[0].min(screen.right() - size.x).max(screen.left()), menu.pos[1].min(screen.bottom() - size.y).max(screen.top()));
     Some(egui::Rect::from_min_size(pos, size))
 }
 
+fn is_shape_picker(menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::CustomShape && !menu.pasteboard && !menu.transform
+}
+
+fn menu_size(ctx: &Context, menu: &CanvasToolMenu) -> egui::Vec2 {
+    let estimated = if is_shape_picker(menu) { egui::vec2(250.0, 338.0).min(ctx.content_rect().size()) } else { egui::vec2(210.0, 140.0) };
+    ctx.memory(|m| m.area_rect(popup_id(menu))).map_or(estimated, |r| r.size())
+}
+
 #[cfg(test)]
 mod cam_menu_tests;
+#[cfg(test)]
+mod custom_shape_picker_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 

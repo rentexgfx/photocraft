@@ -389,7 +389,7 @@ fn make_page(
     }
     if !fallback.is_empty() {
         warnings.push(format!(
-            "PDF rasterized vector/text layers to preserve appearance (unsupported styling, font permissions, masks/effects, group isolation or color/compositing dependencies): {}",
+            "PDF rasterized vector/text layers to preserve appearance (unsupported styling, font availability or permissions, masks/effects, group isolation or color/compositing dependencies): {}",
             fallback.join(", ")
         ));
     }

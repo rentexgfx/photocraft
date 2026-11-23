@@ -1,10 +1,8 @@
 //! Import a complete custom-shape set before changing the persistent library.
 
-use std::collections::{HashMap, HashSet};
-
 use serde_json::{Value, json};
 
-use super::{CommandSpec, Group, Session, ShapePreset, always, bad, fit};
+use super::{CommandSpec, Group, Session, ShapePreset, always, bad, fit, resolve_import_names};
 use crate::Result;
 
 const CMD: &str = "shape.presets.importCsh";
@@ -67,22 +65,12 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             let group = group.unwrap_or_else(|| if stem.is_empty() { "Imported Shapes".into() } else { stem });
             Ok((group, items))
         },
-        |s, (group, mut items)| {
-            let group = super::super::gradients::unique_group(&s.presets.shapes, &group);
-            let mut taken: HashSet<String> = s.presets.shapes.iter().flat_map(|g| g.items.iter().map(|i| i.name.clone())).collect();
-            taken.extend(s.edit_state.custom_shapes.iter().map(|c| c.name.clone()));
-            let mut suffixes: HashMap<String, usize> = HashMap::new();
-            for item in &mut items {
-                let base = item.name.clone();
-                let suffix = suffixes.entry(base.clone()).or_insert(2);
-                while !taken.insert(item.name.clone()) {
-                    item.name = format!("{base} {suffix}");
-                    *suffix += 1;
-                }
-            }
-            let names: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
-            let result = json!({"group": group, "count": items.len(), "names": names});
-            s.presets.shapes.push(Group::new(&group, items));
+        |s, (group, items)| {
+            let mut group = Group::new(&group, items);
+            resolve_import_names(s, std::slice::from_mut(&mut group));
+            let names: Vec<&str> = group.items.iter().map(|i| i.name.as_str()).collect();
+            let result = json!({"group": group.name, "count": group.items.len(), "names": names});
+            s.presets.shapes.push(group);
             s.presets_changed();
             Ok(result)
         },

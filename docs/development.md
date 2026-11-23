@@ -9,6 +9,8 @@
   - Arch: `sudo pacman -S libxkbcommon wayland libx11 libxrandr libxi mesa gtk3`
   - openSUSE: `sudo zypper install libxkbcommon-devel wayland-devel libX11-devel libXrandr-devel libXi-devel Mesa-libGL-devel gtk3-devel`
 
+For a fresh Fedora KDE Plasma system, see [Fedora 44 KDE development setup](fedora-44-kde.md).
+
 ### Windows source builds
 
 Use the Rust MSVC toolchain and install Visual Studio or Microsoft C++ Build Tools with the
@@ -52,6 +54,32 @@ cargo xtask parity                                         # Photoshop menu cove
 Image code is slow at `opt-level 0`, so the workspace profile builds dependencies at `opt-level 2`. Use `--release` for anything interactive. Test builds compile ui-egui itself at `opt-level 0` (`[profile.test.package.photocraft-ui-egui]` in `Cargo.toml`): it was one of the biggest test-build units, and its tests run no heavy pixel code of their own.
 
 The dev profile builds PhotoCraft's crates with `debug = "line-tables-only"` and dependencies with no debug info: panic backtraces keep file and line in PhotoCraft code, and test binaries link about twice as fast. To inspect local variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=true`.
+
+### Build and replace an installed copy
+
+Run this command from a PhotoCraft checkout.
+
+```sh
+cargo xtask install-local
+```
+
+The command builds release binaries and replaces an existing PhotoCraft MSI on Windows or DEB/RPM
+on Linux. Save your work and close PhotoCraft and its CLI before running it. It refuses a newer
+installed version, an ambiguous installation, or an unsupported install type.
+
+- **Windows.** Put PowerShell 7 (`pwsh.exe`) on `PATH`. Use the MSVC toolchain and Windows SDK for the installed architecture, and
+  [WiX 5.0.2 with its UI and Util extensions](releasing.md#windows). The command builds an unsigned
+  MSI. It keeps the existing folder and scope. A machine-wide copy requires administrator approval.
+- **Linux.** Use the native build prerequisites above, Bash, `pgrep`, `nfpm` and the existing
+  installation's package tools (APT or RPM). The package replacement runs through `sudo` for
+  a regular user. Run Cargo as your own user so it uses your counter and build cache.
+
+See the local date and number in **Help → About PhotoCraft** or via `photocraft-cli --version`,
+for example `19.11.2026 Build 12`. Each user account on each OS has its own counter, shared by
+its checkouts, under `%LOCALAPPDATA%\photocraft\local-build` on Windows and
+`${XDG_DATA_HOME:-$HOME/.local/share}/photocraft/local-build` on Linux. A failed build can leave
+a gap in the sequence. Artifacts are under `install-local/packages/<number>` in Cargo's target
+directory. Regular Cargo builds and official releases use their existing version display.
 
 ### Faster test loops
 

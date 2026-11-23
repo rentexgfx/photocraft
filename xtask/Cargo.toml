@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 serde_json = { workspace = true }
 serde = { workspace = true }
-chrono = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
 # perf/budgets.toml and scorecard/*.toml (MIT OR Apache-2.0).
 toml = "1"
 # `i18n-report` looks the UI strings up in the craft-i18n catalogs as the app does.

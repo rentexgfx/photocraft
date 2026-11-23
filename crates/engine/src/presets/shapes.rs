@@ -6,6 +6,8 @@
 //! (a circle) and `!` before `M`/`O` to subtract that subpath (holes). Shapes defined with Edit ›
 //! Define Custom Shape appear in a trailing "Custom Shapes" group.
 
+use std::collections::{HashMap, HashSet};
+
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,8 @@ use crate::vector_cmds::path_json;
 use crate::{EngineError, Result, Session};
 
 mod csh;
+mod sets;
+pub use sets::MAX_SHAPE_SET_BYTES;
 
 #[cfg(test)]
 #[path = "custom_shape_layer_name_tests.rs"]
@@ -288,9 +292,40 @@ pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     let mut g = s.presets.shapes.clone();
     let custom: Vec<ShapePreset> = s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect();
     if !custom.is_empty() {
-        g.push(Group::new(CUSTOM_GROUP, custom));
+        g.push(Group::new(&custom_group_name(s), custom));
     }
     g
+}
+
+fn custom_group_name(s: &Session) -> String {
+    super::gradients::unique_group(&s.presets.shapes, CUSTOM_GROUP)
+}
+
+/// Resolve collisions against the live library after a complete set has been parsed.
+fn resolve_import_names(s: &Session, groups: &mut [Group<ShapePreset>]) {
+    let mut group_names: HashSet<String> = s.presets.shapes.iter().map(|g| g.name.clone()).collect();
+    if !s.edit_state.custom_shapes.is_empty() {
+        group_names.insert(custom_group_name(s));
+    }
+    let mut taken: HashSet<String> = s.presets.shapes.iter().flat_map(|g| g.items.iter().map(|i| i.name.clone())).collect();
+    taken.extend(s.edit_state.custom_shapes.iter().map(|c| c.name.clone()));
+    let mut suffixes: HashMap<String, usize> = HashMap::new();
+    for group in groups {
+        let base = group.name.clone();
+        let mut suffix = 1;
+        while !group_names.insert(group.name.clone()) {
+            group.name = format!("{base} {suffix}");
+            suffix += 1;
+        }
+        for item in &mut group.items {
+            let base = item.name.clone();
+            let suffix = suffixes.entry(base.clone()).or_insert(2);
+            while !taken.insert(item.name.clone()) {
+                item.name = format!("{base} {suffix}");
+                *suffix += 1;
+            }
+        }
+    }
 }
 
 fn lookup(s: &Session, name: &str, group: Option<&str>, cmd: &str) -> Result<ShapePreset> {
@@ -441,7 +476,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", CMD)?.to_string();
     // Define Custom Shape results live in the edit state; rename/delete them there.
     let custom = |s: &Session, n: &str| {
-        str_param(p, "group").is_none_or(|g| g == CUSTOM_GROUP)
+        str_param(p, "group").is_none_or(|g| g == custom_group_name(s))
             && find(&s.presets.shapes, n, None).is_none()
             && s.edit_state.custom_shapes.iter().any(|c| c.name == n)
     };
@@ -481,6 +516,8 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         csh::spec(),
+        sets::import_spec(),
+        sets::export_spec(),
         CommandSpec {
             id: "shape.presets.list",
             label: "Shape Presets",

@@ -284,6 +284,21 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .map(|g| GroupView { name: g.name.clone(), items: g.items.iter().map(|i| ItemView { key: i.name.clone(), name: i.name.clone() }).collect() })
         .collect();
     let canvas = canvas_drop_rect(app);
+    let labels: Vec<String> = groups.iter().map(|g| g.name.clone()).collect();
+    let display = app.ui.presets_ui.display_order("shapes", &labels);
+    let ordered_keys = |visible_only: bool, st: &PresetUi| {
+        display
+            .iter()
+            .filter_map(|&gi| groups.get(gi).filter(|g| !visible_only || group_open(st, "shapes", gi, &g.name)))
+            .flat_map(|g| g.items.iter().map(|it| (g.name.clone(), it.key.clone())))
+            .collect::<Vec<ShapeKey>>()
+    };
+    let keys = ordered_keys(false, &app.ui.presets_ui);
+    if !app.ui.presets_ui.shape_selection.is_empty() {
+        let available: std::collections::HashSet<_> = keys.iter().collect();
+        app.ui.presets_ui.shape_selection.retain(|key| available.contains(key));
+    }
+    ui.menu_button(tl!("Shapes menu"), |ui| shapes_menu(app, ui, &keys));
     let mut st = std::mem::take(&mut app.ui.presets_ui);
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
@@ -294,27 +309,31 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         &groups,
         Place { canvas, max_h: 300.0, new_tip: tl!("Create new shape from the current path"), flush: false },
         &mut |ui, r, gi, ii| {
-            let tex = shape_texture(&ctx, &src[gi].items[ii]);
-            ui.painter().image(tex.id(), r.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
+            if ui.is_rect_visible(r) {
+                let tex = shape_texture(&ctx, &src[gi].name, &src[gi].items[ii]);
+                ui.painter().image(tex.id(), r.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
+            }
         },
     );
     app.ui.presets_ui = st;
     let fill = shape_fill(app);
     for e in events {
         match &e {
-            Ev::Select(k) => {
+            Ev::SelectShape((group, name), mods) => {
+                let order = ordered_keys(true, &app.ui.presets_ui);
+                app.ui.presets_ui.select_shapes((group.clone(), name.clone()), *mods, &order);
                 // Selecting a shape picks it for the Custom Shape tool (and switches to it).
-                app.ui.presets_ui.selected.insert("shapes".into(), k.clone());
-                app.ui.presets_ui.custom_shape = k.clone();
+                app.ui.presets_ui.selected.insert("shapes".into(), name.clone());
+                app.ui.presets_ui.pick_shape(group.clone(), name.clone());
                 app.ui.tool = Tool::CustomShape;
             }
-            Ev::Activate(k) => {
-                app.ui.presets_ui.custom_shape = k.clone();
-                run(app, "shape.presets.place", json!({"preset": k, "fill": fill}));
+            Ev::ActivateShape((group, name)) => {
+                app.ui.presets_ui.pick_shape(group.clone(), name.clone());
+                run(app, "shape.presets.place", json!({"preset": name, "group": group, "fill": fill}));
             }
-            Ev::Drop(k, pos) => {
-                app.ui.presets_ui.custom_shape = k.clone();
-                let mut p = json!({"preset": k, "fill": fill});
+            Ev::DropShape((group, name), pos) => {
+                app.ui.presets_ui.pick_shape(group.clone(), name.clone());
+                let mut p = json!({"preset": name, "group": group, "fill": fill});
                 if let (Some(c), Some(d)) = (crate::canvas::doc_point_at(app, *pos), app.session.active()) {
                     let side = (d.doc.size.width.min(d.doc.size.height) as f64 * 0.3).max(8.0);
                     p["rect"] = json!([c[0] - side / 2.0, c[1] - side / 2.0, side, side]);
@@ -326,6 +345,46 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+}
+
+fn shapes_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, keys: &[ShapeKey]) {
+    let result = if ui.button(tl!("Import Shapes…")).clicked() {
+        ui.close();
+        crate::preset_files_ui::import_shapes_dialog(app)
+    } else if ui.add_enabled(!app.ui.presets_ui.shape_selection.is_empty(), egui::Button::new(tl!("Export Selected Shapes…"))).clicked() {
+        ui.close();
+        let shapes: Vec<Value> =
+            keys.iter().filter(|key| app.ui.presets_ui.shape_selection.contains(*key)).map(|(group, name)| json!({"group": group, "name": name})).collect();
+        export_shapes(app, shapes)
+    } else {
+        return;
+    };
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+fn export_shapes(app: &mut PhotocraftApp, shapes: Vec<Value>) -> Result<Value, String> {
+    let result = app.run("shape.presets.exportSet", json!({"shapes": shapes}))?;
+    let data = result["data"].as_str().ok_or("the export returned no shape data")?.to_owned();
+    let count = result["count"].as_u64().unwrap_or_default();
+    app.pick_save("Shapes.pcshapes", move |app, path| {
+        let extension = std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str);
+        if !extension.is_some_and(|extension| extension.eq_ignore_ascii_case("pcshapes")) {
+            return Err(tl!("Save shape sets with the .pcshapes extension.").into());
+        }
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, data.as_bytes())?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(
+            &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} shape to {file}", "Exported {n} shapes to {file}"),
+            &[("file", &crate::file_open::display_name(&path))],
+        );
+        Ok(json!({"path": path, "count": count}))
+    })
 }
 
 fn shape_fill(app: &PhotocraftApp) -> Value {
@@ -344,8 +403,8 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (r, resp) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
     ui.painter().rect_filled(r, 3.0, t.field);
     ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
-    if let Some(sh) = groups.iter().flat_map(|g| g.items.iter()).find(|s| s.name == cur) {
-        let tex = shape_texture(&ctx, sh);
+    if let Some((group, sh)) = app.ui.presets_ui.selected_shape(&groups) {
+        let tex = shape_texture(&ctx, group, sh);
         ui.painter().image(
             tex.id(),
             Rect::from_center_size(r.center() - vec2(5.0, 0.0), vec2(18.0, 18.0)),
@@ -356,15 +415,34 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::icons::paint(ui, Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(10.0, 10.0)), "chevron-down", 9.0, t.text_dim);
     let resp = resp.on_hover_text(&cur);
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(232.0);
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        if shape_picker_grid(app, ui) {
+            ui.close();
+        }
+    });
+}
+
+/// Shared content for the options-bar and canvas shape pickers.
+pub(crate) fn shape_picker_grid(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+    let ctx = ui.ctx().clone();
+    let t = Tokens::get(&ctx);
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let selected = app.ui.presets_ui.selected_shape(&groups);
+    let mut picked = None;
+    ui.set_width(232.0_f32.min((ctx.content_rect().width() - 20.0).max(32.0)));
+    egui::ScrollArea::vertical()
+        .max_height(320.0_f32.min((ctx.content_rect().height() - 20.0).max(32.0)))
+        .show(ui, |ui| {
             for g in &groups {
                 ui.label(egui::RichText::new(&g.name).color(t.text_dim).size(11.0));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
                     for sh in &g.items {
                         let (cr, cresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                        let on = sh.name == cur;
+                        if !ui.is_rect_visible(cr) {
+                            continue;
+                        }
+                        let on = selected.is_some_and(|(_, s)| std::ptr::eq(s, sh));
+                        cresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &sh.name));
                         ui.painter().rect_filled(
                             cr,
                             2.0,
@@ -376,24 +454,31 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                                 t.field
                             },
                         );
-                        let tex = shape_texture(&ctx, sh);
+                        let tex = shape_texture(&ctx, &g.name, sh);
                         ui.painter().image(tex.id(), cr.shrink(4.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
                         if cresp.on_hover_text(&sh.name).clicked() {
-                            app.ui.presets_ui.custom_shape = sh.name.clone();
-                            ui.close();
+                            picked = Some((g.name.clone(), sh.name.clone()));
                         }
                     }
                 });
             }
         });
-    });
+    if let Some((group, name)) = picked {
+        app.ui.presets_ui.pick_shape(group, name);
+        true
+    } else {
+        false
+    }
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
 pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
     let name = app.ui.presets_ui.shape().to_string();
-    let r = run(app, "shape.presets.place", json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke}));
-    if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let group = app.ui.presets_ui.selected_shape(&groups).map(|(group, _)| group);
+    let p = json!({"preset": name, "group": group, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke});
+    let r = run(app, "shape.presets.place", p);
+    if r.is_none() && group.is_none() {
         let template = "No custom shape \"{name}\": pick one in the options bar or Window › Shapes";
         app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
     }

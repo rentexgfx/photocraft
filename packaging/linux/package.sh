@@ -124,6 +124,7 @@ if has deb || has rpm; then
   command -v nfpm >/dev/null || { echo "error: nfpm not found (https://nfpm.goreleaser.com/install/)" >&2; exit 1; }
   export VERSION
   export NFPM_ARCH="$DEB_ARCH"
+  export NFPM_RELEASE="${PHOTOCRAFT_LOCAL_PACKAGE_RELEASE:-1}"
   # nfpm expands env vars in fields like `version` and `arch`, but not in `contents[].src`.
   # Without the completions (a cross build with no EMULATOR) the deb's zsh symlink would dangle,
   # so its entry is dropped too.

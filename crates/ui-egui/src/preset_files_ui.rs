@@ -3,7 +3,8 @@
 //! library through `brush.presets.importAbr`, gradients (`.grd`) to the Gradients panel through
 //! `gradient.presets.importGrd`, layer styles (`.asl`) to the Styles panel through
 //! `style.presets.importAsl`, swatches (`.aco`, `.act`, `.ase`) to the Swatches panel through
-//! `swatches.import`, patterns (`.pat`) to the Patterns panel through `pattern.import`, keyboard
+//! `swatches.import`, patterns (`.pat`) to the Patterns panel through `pattern.import`, shape sets
+//! (`.csh`, `.pcshapes`) to the Shapes panel, and keyboard
 //! shortcut sets (`.kys`) to Edit › Keyboard Shortcuts through
 //! [`crate::kys_import`], instead of opening as documents. Import Brushes… also takes an image
 //! file, which becomes a brush tip through `brush.presets.importImage` (TOOL-213-12).
@@ -16,10 +17,26 @@ use crate::PhotocraftApp;
 /// the Swatches panel through [`crate::swatches_ui::import_bytes`]).
 /// `.psp` is Photoshop's live `Keyboard Shortcuts.psp` (the same XML as a `.kys`); other `.psp`
 /// settings files are refused with a clear message.
-pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp"];
+pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp", "csh", "pcshapes"];
 
 fn ext(name: &str) -> String {
     std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn shape_file_limit(name: &str) -> Option<u64> {
+    match ext(name).as_str() {
+        "csh" => Some(craft_psd::csh::MAX_FILE_BYTES as u64),
+        "pcshapes" => Some(photocraft_engine::presets::shapes::MAX_SHAPE_SET_BYTES as u64),
+        _ => None,
+    }
+}
+
+pub(crate) fn read_open_file(name: &str) -> std::io::Result<Vec<u8>> {
+    let path = std::path::Path::new(name);
+    match shape_file_limit(name) {
+        Some(limit) => photocraft_format::read_file_limited(path, limit),
+        None => photocraft_format::read_file(path),
+    }
 }
 
 /// Is `name` a preset file this module imports?
@@ -74,6 +91,16 @@ pub(crate) fn import_gradients_dialog(app: &mut PhotocraftApp) {
     }
 }
 
+pub(crate) fn import_shapes_dialog(app: &mut PhotocraftApp) -> Result<Value, String> {
+    app.pick_file_bytes_filtered(&["pcshapes", "csh"], |app, name, bytes| {
+        if shape_file_limit(&name).is_none() {
+            return Err(tl!("Choose a shape set (.pcshapes or .csh).").into());
+        }
+        open(app, &name, &bytes).ok_or_else(|| tl!("Choose a shape set (.pcshapes or .csh).").to_string())??;
+        Ok(Value::Null)
+    })
+}
+
 /// Command params for the file: a real path keeps the journal small; browser files arrive as bytes.
 fn source(name: &str, bytes: &[u8]) -> Value {
     #[cfg(not(target_arch = "wasm32"))]
@@ -91,18 +118,31 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         "grd" => ("gradient.presets.importGrd", "gradients"),
         "asl" => ("style.presets.importAsl", "styles"),
         "pat" => ("pattern.import", "patterns"),
+        "csh" => ("shape.presets.importCsh", "shapes"),
+        "pcshapes" => ("shape.presets.importSet", "shapes"),
         "aco" | "act" | "ase" => return Some(crate::swatches_ui::import_bytes(app, name, bytes, false).map(|_| ())),
         "kys" | "psp" => return Some(crate::kys_import::open_bytes(app, name, bytes).map(|_| ())),
         _ => return None,
     };
+    if shape_file_limit(name).is_some_and(|limit| bytes.len() as u64 > limit) {
+        return Some(Err(tl!("The shape set is too large.").into()));
+    }
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
     let stem = std::path::Path::new(name)
         .file_stem()
         .map(|s| s.to_string_lossy().trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tl!("Imported").into());
-    let mut p = source(name, bytes);
-    p["group"] = json!(stem);
+    let mut p = if cmd == "shape.presets.importSet" {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => json!({"data": text}),
+            Err(error) => return Some(Err(error.to_string())),
+        }
+    } else {
+        let mut p = source(name, bytes);
+        p["group"] = json!(stem);
+        p
+    };
     if what == "brushes" {
         p["select"] = json!(true);
     }
@@ -135,6 +175,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             "brushes" => ("Imported {n} brush from {file}", "Imported {n} brushes from {file}"),
             "styles" => ("Imported {n} style from {file}", "Imported {n} styles from {file}"),
             "patterns" => ("Imported {n} pattern from {file}", "Imported {n} patterns from {file}"),
+            "shapes" => ("Imported {n} shape from {file}", "Imported {n} shapes from {file}"),
             _ => ("Imported {n} gradient from {file}", "Imported {n} gradients from {file}"),
         };
         let imported = crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, one, other), &[("file", stem)]);
@@ -162,6 +203,10 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
 }
 
 #[cfg(test)]
+#[path = "../../engine/tests/common/csh_fixture.rs"]
+mod csh_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -173,8 +218,37 @@ mod tests {
         assert!(is_preset_file("Brand.ACO"));
         assert!(is_preset_file("exchange.ase"));
         assert!(is_preset_file("Debaser-ColourLibrary-Part6.PAT"));
+        assert!(is_preset_file("Set.CSH"));
+        assert!(is_preset_file("Shapes.pcshapes"));
         assert!(!is_preset_file("photo.psd"));
         assert!(!is_preset_file("abr"));
+    }
+
+    #[test]
+    fn shape_import_dialog_loads_all_csh_shapes_and_keeps_the_library_on_error_or_cancel() {
+        use crate::file_dialog::{FileDialogAnswer, fake};
+        let triangle = super::csh_fixture::triangle_csh();
+        let mut pair = triangle.clone();
+        pair[8..12].copy_from_slice(&2u32.to_be_bytes());
+        pair.extend_from_slice(&triangle[12..]);
+        let (show, _) = fake(vec![
+            Some(FileDialogAnswer::Contents("Kit.CSH".into(), pair)),
+            Some(FileDialogAnswer::Contents("Invalid.pcshapes".into(), b"{".to_vec())),
+            None,
+        ]);
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { file_dialog: Some(show), ..Default::default() });
+        let ctx = egui::Context::default();
+
+        import_shapes_dialog(&mut app).unwrap();
+        app.poll_file_dialog(&ctx, None);
+        let group = app.session.presets.shapes.iter().find(|g| g.name == "Kit").unwrap();
+        assert_eq!(group.items.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Triangle", "Triangle 2"]);
+        let before = app.session.presets.to_json(&app.session);
+        for _ in 0..2 {
+            import_shapes_dialog(&mut app).unwrap();
+            app.poll_file_dialog(&ctx, None);
+            assert_eq!(app.session.presets.to_json(&app.session), before);
+        }
     }
 
     /// Opening `Kit.abr` when the library has a "Kit" group of the user's asks first: Import as

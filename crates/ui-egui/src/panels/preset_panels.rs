@@ -28,6 +28,7 @@ pub use panels::{
     clone_source_panel, finish_custom_shape, gradients_panel, patterns_panel, select_tool_preset, shape_picker, shapes_panel, styles_panel, tool_presets_panel,
     windows,
 };
+pub(crate) use panels::shape_picker_grid;
 #[cfg(test)]
 use panels::{new_tool_preset_params, tool_id};
 
@@ -53,6 +54,13 @@ pub struct PresetUi {
     pub current_tool_only: bool,
     /// Custom Shape tool: the shape it draws.
     pub custom_shape: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_shape_group: Option<String>,
+    /// The Shapes panel's export selection and range anchor.
+    #[serde(skip)]
+    shape_selection: BTreeSet<ShapeKey>,
+    #[serde(skip)]
+    shape_anchor: Option<ShapeKey>,
     /// Folder/group order per panel, by name (#3658), like the dock's `tabOrder` (#2272). A panel
     /// with no entry keeps the library's order; unknown names are ignored and groups missing from
     /// a list follow it in library order. Saved with the UI state.
@@ -62,6 +70,8 @@ pub struct PresetUi {
     #[serde(skip)]
     pub renaming: Option<(String, String, String)>,
 }
+
+type ShapeKey = (String, String);
 
 /// Read `groupOrder` keeping what makes sense: non-object values, non-list entries and non-string
 /// names are dropped instead of failing the whole saved UI state.
@@ -79,6 +89,42 @@ fn lenient_group_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMa
 impl PresetUi {
     pub fn shape(&self) -> &str {
         if self.custom_shape.is_empty() { tl!("Heart") } else { &self.custom_shape }
+    }
+
+    pub(crate) fn selected_shape<'a>(
+        &self,
+        groups: &'a [photocraft_engine::presets::Group<photocraft_engine::presets::shapes::ShapePreset>],
+    ) -> Option<(&'a str, &'a photocraft_engine::presets::shapes::ShapePreset)> {
+        let find = |group: Option<&str>| {
+            groups.iter().filter(|g| group.is_none_or(|name| name == g.name)).find_map(|g| {
+                g.items.iter().find(|s| s.name == self.shape()).map(|s| (g.name.as_str(), s))
+            })
+        };
+        find(self.custom_shape_group.as_deref()).or_else(|| find(None))
+    }
+
+    fn pick_shape(&mut self, group: String, name: String) {
+        self.custom_shape_group = Some(group);
+        self.custom_shape = name;
+    }
+
+    fn select_shapes(&mut self, key: ShapeKey, mods: egui::Modifiers, order: &[ShapeKey]) {
+        if mods.shift
+            && let Some((a, b)) = self.shape_anchor.as_ref().and_then(|anchor| {
+                order.iter().position(|k| k == anchor).zip(order.iter().position(|k| k == &key))
+            })
+        {
+            self.shape_selection = order[a.min(b)..=a.max(b)].iter().cloned().collect();
+            return;
+        }
+        if mods.command {
+            if !self.shape_selection.remove(&key) {
+                self.shape_selection.insert(key.clone());
+            }
+        } else {
+            self.shape_selection = BTreeSet::from([key.clone()]);
+        }
+        self.shape_anchor = Some(key);
     }
 
     /// Display order of the folders for `panel`, as library indices: the stored order first
@@ -318,9 +364,9 @@ pub(crate) fn style_texture(app: &PhotocraftApp, ctx: &egui::Context, st: &photo
     })
 }
 
-fn shape_texture(ctx: &egui::Context, sh: &photocraft_engine::presets::shapes::ShapePreset) -> TextureHandle {
+fn shape_texture(ctx: &egui::Context, group: &str, sh: &photocraft_engine::presets::shapes::ShapePreset) -> TextureHandle {
     let knots: usize = sh.path.subpaths.iter().map(|s| s.knots.len()).sum();
-    cached_texture(ctx, ("shape", sh.name.clone(), knots), || {
+    cached_texture(ctx, ("shape", group, &sh.name, knots), || {
         const S: u32 = 64;
         let cov = photocraft_engine::presets::shapes::thumbnail(&sh.path, S);
         ColorImage::new([S as usize, S as usize], cov.iter().map(|a| Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0).round() as u8)).collect())
@@ -341,8 +387,11 @@ pub(crate) struct GroupView {
 
 pub(crate) enum Ev {
     Select(String),
+    SelectShape(ShapeKey, egui::Modifiers),
     Activate(String),
+    ActivateShape(ShapeKey),
     Drop(String, Pos2),
+    DropShape(ShapeKey, Pos2),
     Rename(String, String),
     Delete(String),
     Move(String, String),
@@ -433,7 +482,7 @@ pub(crate) fn browser(
     let mut ev = Vec::new();
     let size = *st.sizes.get(panel).unwrap_or(&40.0);
     let list = size <= MIN_THUMB + 0.5;
-    let selected = st.selected.get(panel).cloned();
+    let selected = st.selected.get(panel).filter(|name| panel != "shapes" || st.shape_selection.iter().any(|(_, shape)| shape == *name)).cloned();
     // Rename field (Photoshop opens a small dialog; inline keeps the panel modeless).
     if let Some((p, key, mut text)) = st.renaming.clone().filter(|r| r.0 == panel) {
         let mut done = None;
@@ -459,7 +508,7 @@ pub(crate) fn browser(
         }
     }
     let mut headers: Vec<(usize, Rect, String)> = Vec::new();
-    let mut dropped: Option<(String, Pos2)> = None;
+    let mut dropped = None;
     // Folder drag (#3658): the order the folders are drawn in, and what the pointer is doing this
     // frame (the insertion line and the drop are resolved once every header is known).
     let mut drag: Option<(usize, Pos2)> = None;
@@ -504,8 +553,18 @@ pub(crate) fn browser(
                     let (cx, cy) = ((ii % cols) as f32, (ii / cols) as f32);
                     let r = Rect::from_min_size(area.min + vec2(pad + cx * (cell.x + gap), cy * (cell.y + gap)), cell);
                     let resp = ui.interact(r, ui.scope_id().with((panel, gi, ii)), Sense::click_and_drag());
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &it.name));
-                    let is_sel = selected.as_deref() == Some(&it.key);
+                    let shape_key = (panel == "shapes").then(|| (g.name.clone(), it.key.clone()));
+                    let is_sel = match &shape_key {
+                        Some(key) => st.shape_selection.contains(key),
+                        None => selected.as_deref() == Some(&it.key),
+                    };
+                    resp.widget_info(|| {
+                        if shape_key.is_some() {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, is_sel, &it.name)
+                        } else {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &it.name)
+                        }
+                    });
                     if list {
                         if is_sel {
                             ui.painter().rect_filled(r, 0.0, t.row_selected);
@@ -533,10 +592,17 @@ pub(crate) fn browser(
                         }
                     }
                     let resp = if list { resp } else { resp.on_hover_text(&it.name) };
-                    if resp.double_clicked() {
-                        ev.push(Ev::Activate(it.key.clone()));
+                    let mods = ui.input(|i| i.modifiers);
+                    if resp.double_clicked() && !(shape_key.is_some() && (mods.command || mods.shift)) {
+                        ev.push(match &shape_key {
+                            Some(key) => Ev::ActivateShape(key.clone()),
+                            None => Ev::Activate(it.key.clone()),
+                        });
                     } else if resp.clicked() {
-                        ev.push(Ev::Select(it.key.clone()));
+                        ev.push(match &shape_key {
+                            Some(key) => Ev::SelectShape(key.clone(), mods),
+                            None => Ev::Select(it.key.clone()),
+                        });
                     }
                     if resp.dragged()
                         && let Some(pp) = ui.ctx().pointer_interact_pos()
@@ -552,7 +618,7 @@ pub(crate) fn browser(
                         && let Some(pp) = ui.ctx().pointer_interact_pos()
                         && !r.contains(pp)
                     {
-                        dropped = Some((it.key.clone(), pp));
+                        dropped = Some((it.key.clone(), shape_key, pp));
                     }
                     resp.context_menu(|ui| {
                         if ui.button(tl!("Rename…")).clicked() {
@@ -599,11 +665,14 @@ pub(crate) fn browser(
     }
     let recorded: Vec<(String, Rect)> = headers.iter().map(|(_, r, n)| (n.clone(), *r)).collect();
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("preset-group-headers", panel)), recorded));
-    if let Some((key, pos)) = dropped {
+    if let Some((key, shape_key, pos)) = dropped {
         if let Some((_, _, g)) = headers.iter().find(|(_, r, _)| r.contains(pos)) {
             ev.push(Ev::Move(key, g.clone()));
         } else if canvas.contains(pos) {
-            ev.push(Ev::Drop(key, pos));
+            ev.push(match shape_key {
+                Some(shape) => Ev::DropShape(shape, pos),
+                None => Ev::Drop(key, pos),
+            });
         }
     }
     // Footer: thumbnail size | New Group, New, Delete (same glyphs and size as the Layers footer).
@@ -713,6 +782,19 @@ mod tests {
     use super::*;
     use crate::menus::invoke;
     use crate::state::ToolOptions;
+
+    #[test]
+    fn shape_selection_toggles_and_extends_across_groups_in_display_order() {
+        let mut st = PresetUi::default();
+        let order = [("Z", "First"), ("Z", "Second"), ("A", "Third"), ("A", "Fourth")].map(|(g, n)| (g.to_owned(), n.to_owned()));
+        st.select_shapes(order[0].clone(), egui::Modifiers::NONE, &order);
+        st.select_shapes(order[2].clone(), egui::Modifiers::SHIFT, &order);
+        assert_eq!(st.shape_selection, order[..3].iter().cloned().collect::<BTreeSet<_>>());
+        st.select_shapes(order[1].clone(), egui::Modifiers::COMMAND, &order);
+        assert_eq!(st.shape_selection, BTreeSet::from([order[0].clone(), order[2].clone()]));
+        st.select_shapes(order[3].clone(), egui::Modifiers::NONE, &order);
+        assert_eq!(st.shape_selection, BTreeSet::from([order[3].clone()]));
+    }
 
     fn app() -> (PhotocraftApp, egui::Context) {
         let ctx = egui::Context::default();
