@@ -80,7 +80,7 @@ To enable bundled fonts and UI translations, follow the
   `cargo install trunk --locked --version 0.21.14`. From `apps/photocraft-web`,
   run `trunk serve --release` and open `http://127.0.0.1:8765`.
 - **Replace an installed RPM with your local build.** Install `procps-ng` and
-  put [nFPM](https://nfpm.goreleaser.com/install/) on `PATH`. With PhotoCraft
+  put [nFPM](https://nfpm.goreleaser.com/docs/install/) on `PATH`. With PhotoCraft
   and its CLI closed, run `cargo xtask install-local` from the repository root
   as your regular user. The installer uses `sudo` for package replacement.
   [Local install details](development.md#build-and-replace-an-installed-copy).
