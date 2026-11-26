@@ -1,10 +1,10 @@
 //! PDF import: craft-pdf (a Rust PDF reader and renderer built on Hayro) rasterizes the
 //! selected pages, and each page becomes one artboard.
 //!
-//! Raster pages only: editable text and vector import would need craft-pdf's `interpret`
-//! device and is not part of this importer. The renderer's hard output bounds (8192 px per
-//! side and 64M px per page) and a document-wide strip budget are respected by lowering the
-//! effective DPI, so each page keeps its physical size: pixels / resolution * 72 pt.
+//! Pages rasterize onto a transparent backdrop. When enabled, editable import can convert
+//! supported paths and embedded-font text to layers. The renderer's hard output bounds
+//! (8192 px per side and 64M px per page) and a document-wide strip budget are respected by
+//! lowering the effective DPI, so each page keeps its physical size: pixels / resolution * 72 pt.
 //!
 //! The renderer is pure Rust and runs on every desktop platform: no shared library is loaded
 //! or shipped, and a malformed file is reported as an error rather than taking the process down.
@@ -20,7 +20,7 @@ use craft_pdf::raster::{self, RenderCache};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 #[cfg(not(target_arch = "wasm32"))]
-use photocraft_doc::{Artboard, Document, Group, Layer, LayerContent};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Group, Layer, LayerContent};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Interrupt;
@@ -151,6 +151,7 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
             return Err(IoError::Unsupported(format!("PDF page {page_number} is too large at {dpi:.0} dpi; lower the import DPI")));
         }
         let rect = Rect::new(x as i32, 0, (x + width) as i32, height as i32);
+        let artboard = Artboard { background: ArtboardBackground::Transparent, ..Artboard::new(rect) };
         #[cfg(feature = "pdf-editable")]
         if opts.pdf_editable {
             match crate::pdf_editable::page(page, rect, ctl) {
@@ -158,7 +159,7 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
                     if layers.iter().any(|layer| matches!(&layer.content, LayerContent::Text(_))) {
                         editable_text = true;
                     }
-                    let group = Group { children: layers, expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+                    let group = Group { children: layers, expanded: true, artboard: Some(artboard), frame_stroke: None };
                     doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
                     x = x.saturating_add(width).saturating_add(GAP);
                     ctl.progress((index + 1) as f32 / count as f32);
@@ -178,17 +179,8 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
         // across up to 16 pages outside the pixel budget, and would hide an image-decode warning
         // on a later page after the page that first hit it.
         let cache = RenderCache::new();
-        let options = raster::Options {
-            scale: [(dpi / 72.0) as f32; 2],
-            size: Some([width, height]),
-            offset: [0.0, 0.0],
-            // PDF pages composite onto white, as every PDF viewer and the previous importer did.
-            // craft-pdf returns premultiplied RGBA8; an opaque background makes alpha 1, so the
-            // bytes below can be written as straight alpha. A transparent background would need
-            // un-premultiplying (dividing each colour by alpha) first.
-            background: [255, 255, 255, 255],
-            color_replacement: None,
-        };
+        let options =
+            raster::Options { scale: [(dpi / 72.0) as f32; 2], size: Some([width, height]), offset: [0.0, 0.0], background: [0; 4], color_replacement: None };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
         if rendered.diagnostics.image_decode_failed {
             warnings.push(format!("PDF page {page_number}: an image could not be decoded and is missing"));
@@ -217,13 +209,17 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
         for (band, rows) in bytes.chunks(band_bytes).enumerate() {
             ctl.check().map_err(|_| IoError::Cancelled)?;
             data.clear();
-            data.extend(rows.iter().map(|&value| f32::from(value) / 255.0));
+            for &[r, g, b, alpha] in rows.as_chunks::<4>().0 {
+                // craft-pdf returns premultiplied RGBA8, while Surface stores straight colour.
+                let inverse_alpha = 1.0 / f32::from(alpha.max(1));
+                data.extend([f32::from(r) * inverse_alpha, f32::from(g) * inverse_alpha, f32::from(b) * inverse_alpha, f32::from(alpha) / 255.0]);
+            }
             let top = (band * BAND_ROWS) as i32;
             let band_height = (rows.len() / row_bytes) as u32;
             surface.write_region(Rect::from_xywh(x as i32, top, width, band_height), &data);
         }
         let layer = Layer::new(format!("Page {page_number}"), LayerContent::Raster(surface));
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(artboard), frame_stroke: None };
         doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
         x = x.saturating_add(width).saturating_add(GAP);
         ctl.progress((index + 1) as f32 / count as f32);

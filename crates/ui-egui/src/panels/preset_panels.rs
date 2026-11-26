@@ -24,11 +24,11 @@ mod panels;
 pub use clone_offsets::{clone_mapping_at, clone_sample_point};
 pub(crate) use clone_offsets::{clone_offset_edit, clone_offset_readout, remember_clone_cursor};
 
+pub(crate) use panels::shape_picker_grid;
 pub use panels::{
     clone_source_panel, finish_custom_shape, gradients_panel, patterns_panel, select_tool_preset, shape_picker, shapes_panel, styles_panel, tool_presets_panel,
     windows,
 };
-pub(crate) use panels::shape_picker_grid;
 #[cfg(test)]
 use panels::{new_tool_preset_params, tool_id};
 
@@ -96,9 +96,10 @@ impl PresetUi {
         groups: &'a [photocraft_engine::presets::Group<photocraft_engine::presets::shapes::ShapePreset>],
     ) -> Option<(&'a str, &'a photocraft_engine::presets::shapes::ShapePreset)> {
         let find = |group: Option<&str>| {
-            groups.iter().filter(|g| group.is_none_or(|name| name == g.name)).find_map(|g| {
-                g.items.iter().find(|s| s.name == self.shape()).map(|s| (g.name.as_str(), s))
-            })
+            groups
+                .iter()
+                .filter(|g| group.is_none_or(|name| name == g.name))
+                .find_map(|g| g.items.iter().find(|s| s.name == self.shape()).map(|s| (g.name.as_str(), s)))
         };
         find(self.custom_shape_group.as_deref()).or_else(|| find(None))
     }
@@ -110,9 +111,7 @@ impl PresetUi {
 
     fn select_shapes(&mut self, key: ShapeKey, mods: egui::Modifiers, order: &[ShapeKey]) {
         if mods.shift
-            && let Some((a, b)) = self.shape_anchor.as_ref().and_then(|anchor| {
-                order.iter().position(|k| k == anchor).zip(order.iter().position(|k| k == &key))
-            })
+            && let Some((a, b)) = self.shape_anchor.as_ref().and_then(|anchor| order.iter().position(|k| k == anchor).zip(order.iter().position(|k| k == &key)))
         {
             self.shape_selection = order[a.min(b)..=a.max(b)].iter().cloned().collect();
             return;

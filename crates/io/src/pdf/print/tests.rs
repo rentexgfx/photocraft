@@ -1,6 +1,6 @@
 use super::*;
 use photocraft_color::SampleType;
-use photocraft_doc::{Artboard, Fill, Group, Path, ShapeLayer, Size, Subpath, TextLayer};
+use photocraft_doc::{Artboard, ArtboardBackground, Fill, Group, Path, ShapeLayer, Size, Subpath, TextLayer};
 use photocraft_raster::Surface;
 
 fn document(mode: ColorMode, depth: SampleType) -> Document {
@@ -76,6 +76,49 @@ fn flattening_uses_white_paper_and_never_leaves_an_alpha_mask() {
         }
         if mode == ColorMode::Grayscale {
             assert_eq!(pixels[0], 159);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pdf_round_trip_keeps_clear_areas_partial_alpha_and_white_artwork() {
+    let mut doc = Document::new("Print design", Size::new(80, 64), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 72.0;
+    let mut artwork = Surface::new(doc.pixel_format());
+    artwork.fill_rect(Rect::new(16, 16, 64, 48), &[1.0, 0.0, 0.0, 1.0]);
+    artwork.fill_rect(Rect::new(32, 24, 48, 40), &[0.0; 4]);
+    artwork.fill_rect(Rect::new(8, 16, 16, 48), &[1.0, 0.0, 0.0, 0.5]);
+    artwork.fill_rect(Rect::new(52, 24, 60, 40), &[1.0; 4]);
+    doc.layers.push(Layer::new("Artwork", LayerContent::Raster(artwork)));
+
+    for standard in [PdfStandard::None, PdfStandard::X4] {
+        for transparency in [true, false] {
+            let output_profile = (standard == PdfStandard::X4).then(|| Builtin::CoatedCmyk.profile().to_bytes());
+            let options = PdfOptions { standard, output_profile, transparency, ..Default::default() };
+            let (pdf, result) = parsed(&doc, &options);
+            let content = pdf.get_page_content(pdf.get_pages()[&1]).unwrap();
+            assert_eq!(content.starts_with(b"q 1 g 0 0 80.00 64.00 re f Q\n"), !transparency);
+
+            let import = crate::ImportOptions { pdf_dpi: 72.0, ..Default::default() };
+            let imported = crate::import_with_options_and_interrupt("shirt.pdf", &result.bytes, &import, &Interrupt::NONE).unwrap().document;
+            assert_eq!(imported.size, doc.size);
+            let surface = photocraft_compose::flatten_to_surface(&imported, imported.pixel_format(), None);
+            let pixel = |x, y| {
+                let mut rgba = [[0; 4]; 1];
+                surface.read_rgba8_into(Rect::from_xywh(x, y, 1, 1), &mut rgba);
+                rgba[0]
+            };
+            assert_eq!(pixel(56, 32), [255; 4], "white artwork stays opaque");
+            if transparency {
+                assert_eq!(pixel(4, 4)[3], 0, "clear margin");
+                assert_eq!(pixel(40, 32)[3], 0, "clear hole");
+                let edge = pixel(12, 32);
+                assert!(edge[0] > 245 && (120..=136).contains(&edge[3]), "straight red at half opacity: {edge:?}");
+            } else {
+                assert_eq!(pixel(4, 4), [255; 4], "white margin");
+                assert_eq!(pixel(40, 32), [255; 4], "white hole");
+            }
         }
     }
 }
@@ -280,9 +323,10 @@ fn invalid_settings_large_inputs_and_cancellation_fail_before_writing() {
 fn artboard_pages_keep_top_vectors_and_names() {
     let mut doc = document(ColorMode::Rgb, SampleType::F32);
     doc.layers.clear();
-    for (x, name) in [(0, "First"), (8, "Second")] {
+    let blue = ArtboardBackground::Custom(photocraft_color::Color::rgb(0.0, 0.0, 1.0));
+    for (x, name, background) in [(0, "First", ArtboardBackground::Transparent), (8, "Second", blue)] {
         let mut board = Artboard::new(Rect::from_xywh(x, 0, 4, 2));
-        board.background = photocraft_doc::ArtboardBackground::Transparent;
+        board.background = background;
         let mut layer = Layer::group(name, vec![shape()]);
         if let LayerContent::Group(Group { artboard, .. }) = &mut layer.content {
             *artboard = Some(board);
@@ -291,14 +335,24 @@ fn artboard_pages_keep_top_vectors_and_names() {
     }
     let (pdf, _) = parsed(&doc, &PdfOptions::default());
     assert_eq!(pdf.get_pages().len(), 2);
-    for id in pdf.get_pages().values() {
-        assert!(String::from_utf8(pdf.get_page_content(*id).unwrap()).unwrap().contains("0 1 0 rg"));
+    for (number, id) in pdf.get_pages() {
+        let content = String::from_utf8(pdf.get_page_content(id).unwrap()).unwrap();
+        assert!(content.contains("0 1 0 rg"));
+        assert!(!content.starts_with("q 1 g"));
+        let page = pdf.get_object(id).unwrap().as_dict().unwrap();
+        let resources = page.get(b"Resources").unwrap().as_dict().unwrap();
+        let images = resources.get(b"XObject").unwrap().as_dict().unwrap();
+        let image = pdf.get_object(images.get(b"Im0").unwrap().as_reference().unwrap()).unwrap().as_stream().unwrap();
+        if number == 1 {
+            // Extracted vectors must not also be painted inside the raster artboard group.
+            let mask = pdf.get_object(image.dict.get(b"SMask").unwrap().as_reference().unwrap()).unwrap().as_stream().unwrap();
+            assert!(mask.decompressed_content().unwrap().iter().all(|a| *a == 0));
+        } else {
+            assert!(!image.dict.has(b"SMask"));
+            assert_eq!(&image.decompressed_content().unwrap()[..3], &[0, 0, 255]);
+        }
     }
     assert!(pdf.catalog().unwrap().has(b"PageLabels"));
-    // Extracted vector IDs must not also remain painted inside the raster artboard group.
-    let image = main_image(&pdf);
-    let mask = pdf.get_object(image.dict.get(b"SMask").unwrap().as_reference().unwrap()).unwrap().as_stream().unwrap();
-    assert!(mask.decompressed_content().unwrap().iter().all(|a| *a == 0));
 }
 
 #[test]
@@ -578,11 +632,13 @@ fn combined_documents_keep_order_page_sizes_depths_and_page_color_spaces() {
     cmyk.size = Size::new(12, 6);
     cmyk.resolution_dpi = 72.0;
     let options = PdfOptions::default();
-    let result = export_documents(&[(&cmyk, &options, None), (&rgb, &options, None), (&gray, &options, None)], true, &Interrupt::NONE).unwrap();
+    let opaque = PdfOptions { transparency: false, ..Default::default() };
+    let result = export_documents(&[(&cmyk, &options, None), (&rgb, &options, None), (&gray, &opaque, None)], true, &Interrupt::NONE).unwrap();
     let pdf = lopdf::Document::load_mem(&result.bytes).unwrap();
     let pages = pdf.get_pages();
     assert_eq!(pages.len(), 3);
     for ((_, id), (width, height, channels)) in pages.iter().zip([(12.0, 6.0, 4), (4.0, 2.0, 3), (4.0, 2.0, 1)]) {
+        assert_eq!(pdf.get_page_content(*id).unwrap().starts_with(b"q 1 g"), channels == 1);
         let page = pdf.get_object(*id).unwrap().as_dict().unwrap();
         let bounds = page.get(b"MediaBox").unwrap().as_array().unwrap();
         assert!((bounds[2].as_float().or_else(|_| bounds[2].as_i64().map(|v| v as f32)).unwrap() - width).abs() < 0.001);

@@ -40,6 +40,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
                 return Some(Err(photocraft_engine::commands::find(id)
                     .map_or("not available".into(), |c| format!("{} is not available right now", c.label.trim_end_matches('…')))));
             }
+            if id == "edit.defineCustomShape" {
+                let path = crate::vector_ui::active_path_name(app);
+                return dialog(Some(crate::canvas_tool_menu::define_custom_shape_dialog(app, path.as_deref())));
+            }
             let d = crate::filter_dialog::open(app, id);
             if let Some(dm) = d.and_then(|d| app.ui.dialog_mut(d)) {
                 // Optional parameters the generic dialog can't express keep their defaults.

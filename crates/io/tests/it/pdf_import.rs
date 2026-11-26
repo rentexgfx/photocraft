@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
-use photocraft_doc::LayerContent;
+use photocraft_doc::{ArtboardBackground, LayerContent};
 use photocraft_geom::Rect;
 use photocraft_io::{ImportOptions, IoError, import_with_options_and_interrupt};
 use photocraft_raster::Interrupt;
@@ -116,7 +116,9 @@ fn imports_every_page_as_an_artboard_with_its_print_size() {
                 LayerContent::Group(group) => group,
                 _ => panic!("{} is not a page group", layer.name),
             };
-            let artboard = group.artboard.as_ref().expect("page artboard").rect;
+            let board = group.artboard.as_ref().expect("page artboard");
+            assert_eq!(board.background, ArtboardBackground::Transparent);
+            let artboard = board.rect;
             let expected = match index {
                 // CropBox [10, 20, 210, 120] intersected with the MediaBox is 190 x 80 points.
                 1 => (190.0, 80.0),
@@ -142,7 +144,7 @@ fn imports_every_page_as_an_artboard_with_its_print_size() {
                 assert!(pixel[0][2] > 120 && pixel[0][0] < 120, "page 1 should be blue inside the rectangle, got {:?}", pixel[0]);
                 let mut background = [[0u8; 4]; 1];
                 surface.read_rgba8_into(Rect::from_xywh(artboard.x0 + 2, 2, 1, 1), &mut background);
-                assert!(background[0][0] > 240 && background[0][1] > 240 && background[0][2] > 240, "page background should be white, got {:?}", background[0]);
+                assert_eq!(background[0][3], 0, "unpainted page area should be transparent");
             }
         }
     }

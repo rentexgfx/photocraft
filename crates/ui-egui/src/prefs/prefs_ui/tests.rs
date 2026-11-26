@@ -1791,6 +1791,42 @@ fn preferences_persist_through_services_and_theme_follows() {
 }
 
 #[test]
+fn define_custom_shape_persists_the_selected_path() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use photocraft_doc::{NamedPath, Path, Subpath};
+
+    let (mut app, store) = app_with_saved(Some(json!({"interface": {"language": "en"}}).to_string()));
+    let ctx = egui::Context::default();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let outline = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (20.0, 2.0), (20.0, 20.0)])]);
+    app.session
+        .edit("Paths", |doc, _| {
+            doc.paths.push(NamedPath { name: "Outline".into(), path: outline.clone(), psd_raw: None });
+            let other = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (8.0, 2.0), (8.0, 8.0)])]);
+            doc.paths.push(NamedPath { name: "Other".into(), path: other, psd_raw: None });
+            Ok(())
+        })
+        .unwrap();
+    app.ui.selected_path = Some("Outline".into());
+    let id = crate::menus::invoke(&mut app, &ctx, "edit.defineCustomShape", json!({})).unwrap()["dialog"].as_u64().unwrap();
+    app.ui.dialog_mut(id).unwrap().fields.insert("name".into(), json!("My Outline"));
+    let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        app
+    });
+    h.run_steps(4);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.edit_state.custom_shapes.first().map(|shape| &shape.path), Some(&outline));
+
+    let reopened = app_on(&store, Arc::default());
+    let shapes = &reopened.session.edit_state.custom_shapes;
+    assert_eq!(shapes.len(), 1);
+    assert_eq!(shapes[0].name, "My Outline");
+    assert_eq!(shapes[0].path, outline);
+}
+
+#[test]
 fn preset_export_dialog_offers_tool_presets() {
     use egui_kittest::{Harness, kittest::Queryable};
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

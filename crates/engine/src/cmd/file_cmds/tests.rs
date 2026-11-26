@@ -2087,6 +2087,32 @@ fn place_embedded_centres_fits_and_embeds() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn transparent_pdf_opens_and_places_without_a_white_backdrop() {
+    let dir = tmp("transparent-pdf");
+    let path = join(&dir, "design.pdf");
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 100, "height": 80, "resolution": 300, "background": "transparent"})).unwrap();
+    s.edit("Artwork", |doc, _| {
+        let mut raster = Surface::new(doc.pixel_format());
+        raster.fill_rect(Rect::new(30, 20, 70, 60), &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(Layer::new("Artwork", LayerContent::Raster(raster)));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.saveACopy", json!({"path": path, "pdfTransparency": true})).unwrap();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!(composite(&s, 4, 4)[3], 0.0);
+
+    s.execute("file.new", json!({"width": 100, "height": 80, "background": "#0000ff"})).unwrap();
+    let blue = composite(&s, 4, 4);
+    s.execute("file.placeEmbedded", json!({"path": path, "smartObject": true})).unwrap();
+    assert_eq!(composite(&s, 4, 4), blue);
+    let red = composite(&s, 50, 40);
+    assert!(red[0] > 0.95 && red[2] < 0.05 && red[3] > 0.99, "placed artwork: {red:?}");
+}
+
 /// A caller-chosen placement scale cannot ask for an image beyond the render limit.
 #[test]
 fn placing_refuses_a_scale_that_would_exceed_the_pixel_limit() {

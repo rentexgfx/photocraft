@@ -11,7 +11,7 @@ pub(super) fn app() -> PhotocraftApp {
     app
 }
 
-fn work_path(app: &mut PhotocraftApp) {
+pub(super) fn work_path(app: &mut PhotocraftApp) {
     app.run(
         "path.set",
         json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [
@@ -1028,6 +1028,25 @@ fn pen_menu_creates_mask_deletes_path_and_opens_named_path_dialogs() {
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("path.fill"));
     choose_open(&mut app, "path.delete");
     assert!(app.session.active().unwrap().doc.work_path.is_none());
+}
+
+#[test]
+fn pen_menu_defines_a_custom_shape_from_the_layer_path() {
+    let mut app = app();
+    app.ui.tool = Tool::Pen;
+    work_path(&mut app);
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [6, 6, 18, 12]})).unwrap();
+    app.ui.selected_path = Some("layer".into());
+    let st = app.session.active().unwrap();
+    let photocraft_doc::LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else {
+        panic!("expected a shape layer");
+    };
+    let expected = shape.path.clone();
+    choose_open(&mut app, "edit.defineCustomShape");
+    let id = app.ui.dialogs.last().unwrap().id;
+    app.ui.dialog_mut(id).unwrap().fields.insert("name".into(), json!("Layer Outline"));
+    crate::dialogs::confirm(&mut app, id).unwrap();
+    assert_eq!(app.session.edit_state.custom_shapes[0].path, expected);
 }
 
 #[test]

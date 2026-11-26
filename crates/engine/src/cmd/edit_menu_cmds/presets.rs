@@ -13,29 +13,28 @@ pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
     s.execute("brush.defineFromSelection", json!({"name": name}))
 }
 
-/// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
-/// active shape layer, the active layer's vector mask, or the last saved path.
+/// Resolve the requested work, layer or saved path. Without a request, try the work path,
+/// then the active layer's path, then the last saved path.
 pub(crate) fn current_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Option<Path> {
     let ok = |p: &Path| !p.subpaths.is_empty();
-    match spec {
-        Some("work") => return doc.work_path.clone().filter(ok),
-        Some(name) => return doc.paths.iter().find(|n| n.name == name).map(|n| n.path.clone()).filter(ok),
-        None => {}
-    }
-    if let Some(p) = doc.work_path.clone().filter(ok) {
-        return Some(p);
-    }
-    if let Some(l) = active.and_then(|id| doc.layer(id)) {
+    let saved_path = |name| doc.paths.iter().find(|n| n.name == name).map(|n| &n.path).filter(|p| ok(p));
+    let layer_path = || {
+        let l = doc.layer(active?)?;
         if let LayerContent::Shape(sh) = &l.content
             && ok(&sh.path)
         {
-            return Some(sh.path.clone());
+            return Some(&sh.path);
         }
-        if let Some(vm) = l.vector_mask.as_ref().filter(|v| ok(&v.path)) {
-            return Some(vm.path.clone());
-        }
+        l.vector_mask.as_ref().map(|vm| &vm.path).filter(|p| ok(p))
+    };
+    let work_path = doc.work_path.as_ref().filter(|p| ok(p));
+    match spec {
+        Some("work") => work_path,
+        Some("layer") => layer_path().or_else(|| saved_path("layer")),
+        Some(name) => saved_path(name),
+        None => work_path.or_else(layer_path).or_else(|| doc.paths.last().map(|n| &n.path).filter(|p| ok(p))),
     }
-    doc.paths.last().map(|n| n.path.clone()).filter(ok)
+    .cloned()
 }
 
 pub(super) fn can_define_shape(s: &Session) -> std::result::Result<(), String> {
@@ -58,7 +57,9 @@ pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => c.path = path,
         None => shapes.push(CustomShape { name: name.clone(), path }),
     }
-    Ok(json!({"name": name, "count": shapes.len()}))
+    let count = shapes.len();
+    s.presets_changed();
+    Ok(json!({"name": name, "count": count}))
 }
 
 // ------------------------------------------------------------------ presets

@@ -1,9 +1,31 @@
 use egui::{Modifiers, Pos2};
 use egui_kittest::kittest::Queryable;
 
-use super::tests::{app, harness, right_click};
+use super::tests::{app, choose_open, harness, right_click, work_path};
 use super::{is_shape_picker, menu_rect_if_open, open};
 use crate::state::Tool;
+
+#[test]
+fn custom_shape_picker_shows_a_new_preset_without_scrolling() {
+    let mut app = app();
+    app.ui.tool = Tool::Pen;
+    work_path(&mut app);
+    choose_open(&mut app, "edit.defineCustomShape");
+    let id = app.ui.dialogs.last().unwrap().id;
+    app.ui.dialog_mut(id).unwrap().fields.insert("name".into(), serde_json::json!("Menu Shape"));
+    crate::dialogs::confirm(&mut app, id).unwrap();
+    app.ui.tool = Tool::CustomShape;
+
+    let mut h = harness(app);
+    let center = h.state().last_canvas_rect.center();
+    right_click(&mut h, center, Modifiers::NONE);
+    h.get_by_label("Menu Shape").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.presets_ui.shape(), "Menu Shape");
+    crate::vector_ui::finish_shape(h.state_mut(), Tool::CustomShape, [4.0, 4.0], [24.0, 24.0], Modifiers::NONE);
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.doc.layer(doc.active_layer.unwrap()).unwrap().name, "Menu Shape 1");
+}
 
 #[test]
 fn custom_shape_picker_selects_the_shape_for_the_next_drag() {

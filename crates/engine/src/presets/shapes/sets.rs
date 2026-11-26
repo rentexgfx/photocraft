@@ -109,7 +109,10 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let mut groups: Vec<Group<ShapePreset>> = Vec::new();
     for value in refs {
         let key = ShapeRef { group: req_str(value, "group", EXPORT)?, name: req_str(value, "name", EXPORT)? };
-        let item = lookup.get(&key).and_then(|item| *item).ok_or_else(|| bad(EXPORT, format!("shape {:?} in group {:?} is missing or ambiguous", key.name, key.group)))?;
+        let item = lookup
+            .get(&key)
+            .and_then(|item| *item)
+            .ok_or_else(|| bad(EXPORT, format!("shape {:?} in group {:?} is missing or ambiguous", key.name, key.group)))?;
         if !seen.insert((key.group, key.name)) {
             continue;
         }
@@ -145,9 +148,7 @@ mod tests {
         let second = ShapePreset { name: "Outline".into(), path, id: None };
         source.presets.shapes.push(Group::new("Outlines", vec![second.clone()]));
 
-        let result = source
-            .execute(EXPORT, json!({"shapes": [{"group":"Outlines","name":"Outline"}, {"group":"Badges","name":"Curved logo"}]}))
-            .unwrap();
+        let result = source.execute(EXPORT, json!({"shapes": [{"group":"Outlines","name":"Outline"}, {"group":"Badges","name":"Curved logo"}]})).unwrap();
         assert_eq!(result["count"], 2);
         let params = json!({"data": result["data"]});
         let mut destination = Session::new();

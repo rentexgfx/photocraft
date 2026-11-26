@@ -1601,12 +1601,12 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
 }
 
 /// A parameter dialog for `command` following `spec` (registry notation), prefilled with `fields`.
-fn spec_dialog(app: &mut PhotocraftApp, command: &str, label: &str, spec: &str, mut fields: serde_json::Map<String, serde_json::Value>) {
+fn spec_dialog(app: &mut PhotocraftApp, command: &str, label: &str, spec: &str, mut fields: serde_json::Map<String, serde_json::Value>) -> u64 {
     fields.insert("__command".into(), json!(command));
     fields.insert("__label".into(), json!(label));
     fields.insert("__filter".into(), json!(true));
     fields.insert("__spec".into(), json!(spec));
-    app.ui.open_dialog(crate::state::DialogKind::Command, fields);
+    app.ui.open_dialog(crate::state::DialogKind::Command, fields)
 }
 
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
@@ -1645,9 +1645,17 @@ pub(crate) fn stroke_path_dialog(app: &mut PhotocraftApp, name: &str) {
     pen_dialog(app, "path.stroke", "Stroke Path…", name);
 }
 
+pub(crate) fn define_custom_shape_dialog(app: &mut PhotocraftApp, path: Option<&str>) -> u64 {
+    let mut fields = serde_json::Map::new();
+    fields.insert("name".into(), json!(""));
+    if let Some(path) = path {
+        fields.insert("path".into(), json!(path));
+    }
+    spec_dialog(app, "edit.defineCustomShape", "Define Custom Shape…", r#"{"name":text}"#, fields)
+}
+
 fn pen_dialog(app: &mut PhotocraftApp, command: &str, label: &str, name: &str) {
     let spec = match command {
-        "edit.defineCustomShape" => r##"{"name":text}"##,
         "path.toSelection" => r##"{"feather":0..250=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
         "path.fill" => r##"{"color":text,"opacity":0..100=100,"feather":0..250=0,"antiAlias":bool=true}"##,
         "path.stroke" => STROKE_PATH_SPEC,
@@ -1656,12 +1664,7 @@ fn pen_dialog(app: &mut PhotocraftApp, command: &str, label: &str, name: &str) {
         _ => "{}",
     };
     let mut fields = serde_json::Map::new();
-    if command == "edit.defineCustomShape" {
-        fields.insert("path".into(), json!(name));
-        fields.insert("name".into(), json!(""));
-    } else {
-        fields.insert("name".into(), json!(name));
-    }
+    fields.insert("name".into(), json!(name));
     if command == "path.toSelection" {
         // OK deselects and hides the path, as ⌘↩ does (#6079).
         fields.insert("__deselectPath".into(), json!(true));
@@ -1774,10 +1777,19 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if pending && !crate::vector_ui::pen_commit(app, false) {
         return Err(app.ui.status.clone());
     }
-    let name = if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }
-        .ok_or_else(|| "No path is available for this action".to_string())?;
+    let name = if pending && command == "edit.defineCustomShape" {
+        crate::vector_ui::active_path_name(app)
+    } else if pending {
+        Some(if pending_layer { "layer" } else { "work" }.to_string())
+    } else {
+        menu.path_name.clone()
+    }
+    .ok_or_else(|| "No path is available for this action".to_string())?;
     match command {
-        "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
+        "edit.defineCustomShape" => {
+            define_custom_shape_dialog(app, Some(&name));
+        }
+        "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
             let label = PEN_MENU.iter().flatten().find(|(_, id)| *id == command).map_or(command, |(label, _)| *label);
             pen_dialog(app, command, label, &name);
         }

@@ -1,6 +1,6 @@
 use super::{
-    Align2, Color32, CornerRadius, Ev, FontId, GroupView, ItemView, PhotocraftApp, Place, Pos2, Rect, Sense, Stroke, TextureHandle, Tokens, Tool, Value,
-    browser, canvas_drop_rect, empty, generic, json, paint_gradient, pattern_texture, pos2, run, shape_texture, style_texture, vec2,
+    Align2, Color32, CornerRadius, Ev, FontId, GroupView, ItemView, PhotocraftApp, Place, Pos2, PresetUi, Rect, Sense, ShapeKey, Stroke, TextureHandle, Tokens,
+    Tool, Value, browser, canvas_drop_rect, empty, generic, group_open, json, paint_gradient, pattern_texture, pos2, run, shape_texture, style_texture, vec2,
 };
 
 // ------------------------------------------------------------------ Gradients
@@ -427,12 +427,15 @@ pub(crate) fn shape_picker_grid(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> b
     let t = Tokens::get(&ctx);
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let selected = app.ui.presets_ui.selected_shape(&groups);
+    let preset_count = app.session.presets.shapes.len();
+    // Show defined shapes first and start at the top when a new one is added.
+    let custom = groups.get(preset_count);
     let mut picked = None;
     ui.set_width(232.0_f32.min((ctx.content_rect().width() - 20.0).max(32.0)));
-    egui::ScrollArea::vertical()
-        .max_height(320.0_f32.min((ctx.content_rect().height() - 20.0).max(32.0)))
-        .show(ui, |ui| {
-            for g in &groups {
+    egui::ScrollArea::vertical().id_salt(custom.map(|g| g.items.len())).max_height(320.0_f32.min((ctx.content_rect().height() - 20.0).max(32.0))).show(
+        ui,
+        |ui| {
+            for g in custom.into_iter().chain(groups.iter().take(preset_count)) {
                 ui.label(egui::RichText::new(&g.name).color(t.text_dim).size(11.0));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
@@ -462,7 +465,8 @@ pub(crate) fn shape_picker_grid(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> b
                     }
                 });
             }
-        });
+        },
+    );
     if let Some((group, name)) = picked {
         app.ui.presets_ui.pick_shape(group, name);
         true

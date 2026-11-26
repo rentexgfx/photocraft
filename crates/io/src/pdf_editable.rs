@@ -1270,6 +1270,7 @@ mod tests {
         let bytes = pdf("1 0 0 rg 20 20 60 40 re f 0 0 1 RG 3 w [9 4] 0 d 100 30 m 180 30 l S");
         let options = ImportOptions { pdf_dpi: 72.0, pdf_editable: true, ..ImportOptions::default() };
         let imported = import_with_options_and_interrupt("paths.pdf", &bytes, &options, &Interrupt::NONE).expect("an editable import");
+        assert_eq!(imported.document.artboards()[0].2.background, photocraft_doc::ArtboardBackground::Transparent);
         let children = children(&imported.document);
         assert_eq!(children.len(), 2, "one fill and one stroke layer");
         let LayerContent::Shape(fill) = &children[0].content else { panic!("the first child is not a shape") };

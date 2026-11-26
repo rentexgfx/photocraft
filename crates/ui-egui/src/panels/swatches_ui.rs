@@ -98,6 +98,8 @@ fn handle(app: &mut PhotocraftApp, e: Ev, background: bool) {
         }
         // Swatches don't drop onto the canvas.
         Ev::Drop(..) => {}
+        // The shared browser emits these events only for the Shapes panel.
+        Ev::SelectShape(..) | Ev::ActivateShape(..) | Ev::DropShape(..) => {}
         Ev::Rename(k, n) => {
             if run(app, "swatches.rename", json!({"swatch": k, "name": n})).is_some() && app.ui.presets_ui.selected.get(PANEL) == Some(&k) {
                 sel(app, &n);

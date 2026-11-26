@@ -262,6 +262,7 @@ struct PageData {
     icc: Vec<u8>,
     page: PrintPage,
     content: String,
+    transparency: bool,
     alpha: Option<Vec<u8>>,
     overlays: Vec<RasterData>,
 }
@@ -453,6 +454,7 @@ fn make_page(
             plates: if spots { super::plates_of(doc, rect) } else { Vec::new() },
         },
         content,
+        transparency: options.transparency,
         alpha: base.alpha,
         overlays,
     })
@@ -722,11 +724,27 @@ fn image_dictionary(image: &PrintImage) -> Dict {
     dict
 }
 
+fn remove_paper_fill(pdf: &mut PdfDocument, page: &Dict, (width, height): (f64, f64)) -> Result<(), IoError> {
+    let reference = page.reference(b"Contents").ok_or_else(|| unsupported("PDF page contents missing"))?;
+    let object = pdf.get(reference);
+    let Object::Stream(stream) = object.as_ref() else {
+        return Err(unsupported("PDF page contents are not a stream"));
+    };
+    let content = stream.decoded_strict().map_err(cos_error)?;
+    // The pinned writer always starts its generated stream with a white paper fill.
+    // Match only that prefix so white marks in the artwork survive.
+    let paper = format!("q 1 g 0 0 {width:.2} {height:.2} re f Q\n");
+    let artwork = content.strip_prefix(paper.as_bytes()).ok_or_else(|| unsupported("Unexpected PDF paper fill; cannot preserve transparency"))?;
+    pdf.set(reference, Stream::flate(Dict::new(), artwork));
+    Ok(())
+}
+
 fn finish(bytes: Vec<u8>, pages: &[PageData], options: &PdfOptions, title: &str, source_xmp: Option<&str>, ctl: &Interrupt) -> Result<Vec<u8>, IoError> {
     let mut hash = blake3::Hasher::new();
     hash.update(&bytes);
     hash.update(title.as_bytes());
     for page in pages {
+        hash.update(&[u8::from(page.transparency)]);
         if let Some(alpha) = &page.alpha {
             hash.update(alpha);
         }
@@ -760,6 +778,9 @@ fn finish(bytes: Vec<u8>, pages: &[PageData], options: &PdfOptions, title: &str,
         let color_space = Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc)]);
         let reference = kid.as_ref().ok_or_else(|| unsupported("PDF page reference missing"))?;
         let mut page = dictionary(&pdf, reference)?;
+        if source.transparency {
+            remove_paper_fill(&mut pdf, &page, source.page.paper)?;
+        }
         let mut resources = page.get(b"Resources").and_then(|r| pdf.dict(r)).ok_or_else(|| unsupported("PDF resources missing"))?;
         let mut defaults = resources.get(b"ColorSpace").and_then(|o| pdf.dict(o)).unwrap_or_default();
         defaults.set(

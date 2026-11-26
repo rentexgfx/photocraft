@@ -1,6 +1,6 @@
 # PDF vector export
 
-Updated 2026-11-19 for installed-font and outline fidelity.
+Updated 2026-11-25 for PDF transparency on export and import.
 
 ## Print delivery
 
@@ -17,11 +17,19 @@ condition is separate from the process-color choice: PDF/X-4 may contain tagged 
 with a CMYK printer output intent. Use the actual printer's profile; the built-in coated
 CMYK profile does not describe every press.
 
-Transparency uses image soft masks and a color-managed page transparency group. Disabling
-it composites over white paper. Images are 8-bit, losslessly compressed; 8/16/32-bit source
-documents are accepted. Optional PPI reduces raster resolution only, without upsampling or
-changing physical page dimensions or vector coordinates. Bleed, crop marks and PDF/X-1a
-are outside this version.
+**Preserve transparency** leaves unpainted page areas clear and uses image soft masks and a
+color-managed page transparency group for partial opacity. For artwork without a backdrop,
+hide visible background layers and set each artboard background to **Transparent** before
+exporting. White artwork and any background specified by the document are kept. Disabling
+the option composites over white paper.
+
+PhotoCraft opens unpainted PDF areas as transparent. In Photoshop, open the PDF as **Pages**
+and choose **Media Box** to keep the page size. To check the result against a colored
+backdrop, use **File > Place Embedded** on a document with a contrasting background.
+
+Images are 8-bit and losslessly compressed. The exporter accepts 8/16/32-bit source documents.
+Optional PPI reduces raster resolution only, without upsampling or changing physical page
+dimensions or vector coordinates. Bleed, crop marks and PDF/X-1a are outside this version.
 
 Supported solid shapes, open strokes, joined contours and text outlines remain vector even with an ICC
 profile, interleaved with independent Normal-blend raster runs in their original paint order.
