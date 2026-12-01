@@ -24,7 +24,11 @@ fn pdf_prompt_writes_a_copy_and_records_all_options() {
     assert!(app.pdf_options.is_some());
     assert!(written.borrow().is_empty());
     assert!(!crate::menus::modal_allows(&app, "layer.new.layer"));
-    app.pdf_options.as_mut().unwrap().choice.mode = Some(ColorMode::Cmyk);
+    let choice = &mut app.pdf_options.as_mut().unwrap().choice;
+    choice.mode = Some(ColorMode::Cmyk);
+    choice.trim_mm = Some([70.0, 35.0]);
+    choice.crop_marks = true;
+    choice.ppi = Some(300.0);
     confirm(&mut app, &egui::Context::default());
     assert!(app.pdf_options.is_none(), "{}", app.ui.status);
     assert_eq!(written.borrow().len(), 1);
@@ -33,10 +37,16 @@ fn pdf_prompt_writes_a_copy_and_records_all_options() {
     assert_eq!(options.standard, PdfStandard::X4);
     assert_eq!(options.color_mode, Some(ColorMode::Cmyk));
     assert!(options.transparency && options.vectors);
+    assert_eq!(options.trim_mm, Some([70.0, 35.0]));
+    assert!(options.crop_marks);
+    assert_eq!(options.raster_ppi, Some(300.0));
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("master.psd"));
     let (_, params) = app.session.journal.last().unwrap();
     assert_eq!(params["pdfStandard"], "x4-2008");
     assert_eq!(params["pdfColorMode"], "cmyk");
+    assert_eq!(params["pdfTrimMm"], json!([70.0, 35.0]));
+    assert_eq!(params["pdfCropMarks"], true);
+    assert_eq!(params["pdfRasterPpi"], 300.0);
 }
 
 #[test]
@@ -118,10 +128,13 @@ fn selection_starts_with_current_document_and_sorting_keeps_identity() {
 #[test]
 fn select_all_and_deselect_all_are_real_dialog_controls() {
     use egui_kittest::kittest::Queryable;
-    let mut app = several();
-    park(&mut app, "combined.pdf".into(), true, "file.saveAs").unwrap();
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 1100.0)).build_ui_state(|ui, app| show(app, ui.ctx()), app);
-    h.run_steps(2);
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 1100.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::ThemeKind::Pro);
+        several()
+    });
+    park(h.state_mut(), "combined.pdf".into(), true, "file.saveAs").unwrap();
+    // The centered modal moves as its measured content grows during its first frames.
+    h.run_steps(16);
     h.get_by_label("Select All").click();
     h.run_steps(2);
     assert_eq!(h.state().pdf_options.as_ref().unwrap().selection.selected(), 2);

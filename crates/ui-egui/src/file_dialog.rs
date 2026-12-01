@@ -148,20 +148,32 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, then)
+        self.pick_save_in(suggested, false, false, then)
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, then)
+        self.pick_save_in(suggested, true, true, then)
+    }
+
+    /// Choose an export destination whose publication is a separate asynchronous job.
+    /// Picking a path does not update the normal save or export folder history.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pick_deferred_export(
+        &mut self,
+        suggested: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, true, false, then)
     }
 
     fn pick_save_in(
         &mut self,
         suggested: &str,
         export: bool,
+        remember_export: bool,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut suggested = std::path::PathBuf::from(suggested);
@@ -196,7 +208,7 @@ impl PhotocraftApp {
                     app.save_dirs.insert(doc, dir);
                 }
                 let exported = then(app, path.clone())?;
-                if export {
+                if remember_export {
                     if let Some((doc, dir)) = dir {
                         app.save_dirs.insert(doc, dir);
                     }

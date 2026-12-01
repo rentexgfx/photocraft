@@ -276,7 +276,7 @@ pub fn specs() -> Vec<CommandSpec> {
         menu: &[],
         shortcut: None,
         journal: true,
-        params: r#"{"documents":[{"document":id,"artboards":"combined|separate"="combined"},…],"mode":"combined|separate"="combined","path":str? (combined PDF),"dir":str? (separate PDFs),"names":[str,…]? (reviewed filenames; refuse collisions),"pdfStandard":"none|x4-2008"="none","pdfColorMode":"document|rgb|cmyk|gray"="document","pdfDestinationProfile":str?,"pdfOutputProfile":str="working-cmyk","pdfTransparency":bool=true,"pdfIncludeVectors":bool=true,"pdfRasterPpi":1..30000?,"pdfSpotPlates":bool=true} → {files,warnings,pages}"#,
+        params: r#"{"documents":[{"document":id,"artboards":"combined|separate"="combined"},…],"mode":"combined|separate"="combined","path":str? (combined PDF),"dir":str? (separate PDFs),"names":[str,…]? (reviewed filenames; refuse collisions),"pdfStandard":"none|x4-2008"="none","pdfColorMode":"document|rgb|cmyk|gray"="document","pdfDestinationProfile":str?,"pdfOutputProfile":str="working-cmyk","pdfTransparency":bool=true,"pdfIncludeVectors":bool=true,"pdfRasterPpi":1..30000?,"pdfTrimMm":[width,height]? (millimeters),"pdfCropMarks":bool=false,"pdfSpotPlates":bool=true} → {files,warnings,pages}"#,
         enabled: super::native_doc,
         run,
     }]

@@ -1198,6 +1198,11 @@ fn complete_raster_tree(parsed: Parsed) -> Result<usvg::Tree, IoError> {
     Ok(parsed.tree)
 }
 
+/// Parse a complete SVG for vector PDF export using the same bounds as Smart Object rendering.
+pub(crate) fn pdf_tree(bytes: &[u8]) -> Result<usvg::Tree, IoError> {
+    on_svg_stack(|| complete_raster_tree(parse_bounded(bytes, MAX_RASTER_PIXELS)?))
+}
+
 /// The whole drawing rendered at `scale` (1 = its own size), as a straight-alpha RGBA buffer at
 /// the origin. Smart objects use it to stay sharp at any placement.
 pub fn rasterize(bytes: &[u8], scale: f32) -> Result<photocraft_compose::Buffer, IoError> {
@@ -1831,7 +1836,7 @@ fn pt(p: tiny_skia::Point) -> Point {
 /// are raised to cubics, and a closing segment that returns to the start merges into it. Every
 /// subpath after the first joins its component, so the fill rule counts winding across the whole
 /// path as SVG does (a second subpath drawn inside the first is a hole under even-odd).
-fn knots(path: &tiny_skia::Path) -> Vec<Subpath> {
+pub(crate) fn knots(path: &tiny_skia::Path) -> Vec<Subpath> {
     use tiny_skia::PathSegment as S;
     let mut out: Vec<Subpath> = Vec::new();
     let mut cur: Option<Subpath> = None;

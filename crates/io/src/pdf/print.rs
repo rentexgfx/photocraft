@@ -2,6 +2,9 @@
 
 use std::{borrow::Cow, sync::Arc};
 
+#[path = "artwork.rs"]
+mod artwork;
+
 use craft_cms::{Builtin, ColorSpace, Intent, Profile, Transform};
 use craft_pdf::cos::{Dict, Document as PdfDocument, ObjRef, Object, PdfString, SaveOptions, Stream};
 use craft_pdf::write_raster::{ContentOp, DeviceColor, VectorContent};
@@ -30,7 +33,10 @@ pub struct PdfOptions {
     pub output_profile: Option<Arc<Vec<u8>>>,
     pub transparency: bool,
     pub vectors: bool,
-    /// Downsample only; physical dimensions and vector coordinates stay unchanged.
+    /// Dimensions of the finished page, in millimeters, independent of the source DPI.
+    pub trim_mm: Option<[f64; 2]>,
+    pub crop_marks: bool,
+    /// Downsample only, relative to the final physical artwork size.
     pub raster_ppi: Option<f32>,
     pub intent: Intent,
     pub black_point_compensation: bool,
@@ -46,6 +52,8 @@ impl Default for PdfOptions {
             output_profile: None,
             transparency: true,
             vectors: true,
+            trim_mm: None,
+            crop_marks: false,
             raster_ppi: None,
             intent: Intent::RelativeColorimetric,
             black_point_compensation: true,
@@ -106,6 +114,9 @@ pub fn validate(doc: &Document, options: &PdfOptions) -> Result<(), IoError> {
     if doc.size.width == 0 || doc.size.height == 0 || doc.size.width > i32::MAX as u32 || doc.size.height > i32::MAX as u32 {
         return Err(unsupported("PDF needs non-zero document dimensions within the coordinate limit"));
     }
+    if options.trim_mm.is_some_and(|size| !size.into_iter().all(|mm| (0.1..=5080.0).contains(&mm))) {
+        return Err(unsupported("PDF trim dimensions must be between 0.1 and 5080 mm"));
+    }
     if let Some(bytes) = options.source_profile.as_ref().or(doc.icc_profile.as_ref()) {
         profile(bytes, doc.mode)?;
     }
@@ -124,8 +135,11 @@ pub fn validate(doc: &Document, options: &PdfOptions) -> Result<(), IoError> {
 }
 
 fn simple(layer: &Layer) -> bool {
-    layer.opacity == 1.0
-        && layer.fill_opacity == 1.0
+    layer.opacity == 1.0 && plain(layer)
+}
+
+fn plain(layer: &Layer) -> bool {
+    layer.fill_opacity == 1.0
         && !layer.clipped
         && layer.mask.is_none()
         && layer.vector_mask.is_none()
@@ -214,19 +228,55 @@ fn paint_document(doc: &Document) -> Result<Cow<'_, Document>, IoError> {
     Ok(Cow::Owned(snapshot))
 }
 
+struct VectorForm {
+    art: artwork::Artwork,
+    bounds: [f64; 4],
+    transform: photocraft_geom::Affine,
+}
+
+enum VectorLayer {
+    Paths(Vec<ContentOp>),
+    Form(VectorForm),
+}
+
 /// Layers above the last backdrop-dependent operation can be emitted in their paint order.
-fn vectors(doc: &Document, enabled: bool, mixed: bool) -> Vec<(photocraft_doc::LayerId, Vec<ContentOp>)> {
+fn vectors(doc: &Document, rect: Rect, context: &PrintContext<'_>, budget: &mut u64) -> Result<Vec<(photocraft_doc::LayerId, VectorLayer)>, IoError> {
+    let enabled = context.options.vectors;
+    let mixed = context.options.transparency && context.colors.transform.is_none();
     let mut result = Vec::new();
     if !enabled {
-        return result;
+        return Ok(result);
     }
+    let srgb = Builtin::Srgb.profile().to_bytes();
     for layer in doc.layers.iter().rev().filter(|l| l.visible) {
+        cancelled(context.ctl)?;
         let ops = match &layer.content {
-            LayerContent::Shape(shape) if simple(layer) && layer.blend == BlendMode::Normal => {
-                shapes::shape_content(shape, doc.mode).map(|path| vec![ContentOp::Path(path)])
+            LayerContent::Shape(shape) if plain(layer) && layer.blend == BlendMode::Normal => {
+                let paths = if layer.opacity == 1.0 {
+                    shapes::shape_content(shape, doc.mode).map(|path| VectorLayer::Paths(vec![ContentOp::Path(path)]))
+                } else {
+                    None
+                };
+                paths.or_else(|| {
+                    if context.colors.transform.is_some() {
+                        return None;
+                    }
+                    artwork::shape(shape, doc.mode, doc.bounds(), rect, layer.opacity, context.options.transparency).map(VectorLayer::Form)
+                })
             }
             LayerContent::Text(text_layer) if simple(layer) && layer.blend == BlendMode::Normal => {
-                text::prepare(text_layer, doc.mode, doc.resolution_dpi).and_then(|p| text::outline_ops(&p, doc.mode))
+                text::prepare(text_layer, doc.mode, doc.resolution_dpi).and_then(|p| text::outline_ops(&p, doc.mode)).map(VectorLayer::Paths)
+            }
+            LayerContent::Smart(smart)
+                if simple(layer)
+                    && layer.blend == BlendMode::Normal
+                    && doc.mode == ColorMode::Rgb
+                    && context.colors.icc == *srgb
+                    && context.colors.transform.is_none() =>
+            {
+                artwork::svg_source(doc, smart)
+                    .and_then(|bytes| artwork::svg(smart, &bytes, context.options.transparency))
+                    .map(|(art, bounds, transform)| VectorLayer::Form(VectorForm { art, bounds, transform }))
             }
             _ => None,
         };
@@ -236,9 +286,13 @@ fn vectors(doc: &Document, enabled: bool, mixed: bool) -> Vec<(photocraft_doc::L
             }
             break;
         };
+        if let VectorLayer::Form(form) = &ops {
+            *budget = budget.saturating_add(form.art.memory_estimate());
+            check_memory(*budget, context.memory_limit)?;
+        }
         result.push((layer.id, ops));
     }
-    result
+    Ok(result)
 }
 
 fn convert_color(color: &mut DeviceColor, transform: &Transform, mode: ColorMode) -> Result<(), IoError> {
@@ -265,6 +319,9 @@ struct PageData {
     transparency: bool,
     alpha: Option<Vec<u8>>,
     overlays: Vec<RasterData>,
+    forms: Vec<VectorForm>,
+    crop_marks: bool,
+    custom_trim: bool,
 }
 
 struct RasterData {
@@ -285,8 +342,42 @@ struct Colors {
     icc: Vec<u8>,
 }
 
+const PT_PER_MM: f64 = 72.0 / 25.4;
+const MARK_MARGIN: f64 = 18.0;
+
+#[derive(Clone, Copy)]
+struct PageSize {
+    trim: (f64, f64),
+    artwork: (f64, f64, f64, f64),
+    unit: f64,
+}
+
+fn page_size(rect: Rect, doc: &Document, options: &PdfOptions) -> PageSize {
+    let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
+    let natural = 72.0 / f64::from(doc.resolution_dpi);
+    let Some([width, height]) = options.trim_mm else {
+        return PageSize { trim: (w * natural, h * natural), artwork: (0.0, 0.0, w * natural, h * natural), unit: natural };
+    };
+    let (pw, ph) = (width * PT_PER_MM, height * PT_PER_MM);
+    let unit = (pw / w).min(ph / h);
+    let (aw, ah) = (w * unit, h * unit);
+    PageSize { trim: (pw, ph), artwork: ((pw - aw) / 2.0, (ph - ah) / 2.0, aw, ah), unit }
+}
+
+fn raster_scale(rect: Rect, doc: &Document, options: &PdfOptions) -> f64 {
+    if options.trim_mm.is_none() {
+        return f64::from(options.raster_ppi.unwrap_or(doc.resolution_dpi).min(doc.resolution_dpi) / doc.resolution_dpi);
+    }
+    let native_ppi = 72.0 / page_size(rect, doc, options).unit;
+    options.raster_ppi.map_or(1.0, |ppi| (f64::from(ppi) / native_ppi).min(1.0))
+}
+
 fn raster_rect(rect: Rect, doc: &Document, options: &PdfOptions) -> Rect {
-    let scale = f64::from(options.raster_ppi.unwrap_or(doc.resolution_dpi).min(doc.resolution_dpi) / doc.resolution_dpi);
+    let scale = raster_scale(rect, doc, options);
+    if scale < 1.0 && options.trim_mm.is_some() {
+        // Anchor the sampling grid to the selected artwork instead of the document origin.
+        return Rect::new(0, 0, (f64::from(rect.width()) * scale).ceil() as i32, (f64::from(rect.height()) * scale).ceil() as i32);
+    }
     Rect::new(
         (f64::from(rect.x0) * scale).floor() as i32,
         (f64::from(rect.y0) * scale).floor() as i32,
@@ -354,14 +445,17 @@ fn make_page(
     let doc = painted.as_ref();
     let (options, colors, ctl) = (context.options, context.colors, context.ctl);
     cancelled(ctl)?;
-    let unit = 72.0 / f64::from(doc.resolution_dpi);
-    let (pw, ph) = (f64::from(rect.width()) * unit, f64::from(rect.height()) * unit);
-    if !pw.is_finite() || !ph.is_finite() || !(0.01..=14400.0).contains(&pw) || !(0.01..=14400.0).contains(&ph) {
+    let size = page_size(rect, doc, options);
+    let (pw, ph) = size.trim;
+    let (x, y, aw, ah) = size.artwork;
+    let unit = size.unit;
+    let margin = if options.crop_marks { MARK_MARGIN } else { 0.0 };
+    if !(0.01..=14400.0 - 2.0 * margin).contains(&pw) || !(0.01..=14400.0 - 2.0 * margin).contains(&ph) {
         return Err(unsupported("PDF page dimensions must be between 0.01 pt and 200 inches; adjust document resolution"));
     }
     // Converting independent transparent runs can change their blend result. Composite
     // that prefix in source space first; opaque vectors above it can still remain paths.
-    let kept = vectors(doc, options.vectors, options.transparency && colors.transform.is_none());
+    let kept = vectors(doc, rect, context, budget)?;
     let kept_ids: std::collections::HashSet<_> = kept.iter().map(|(id, _)| *id).collect();
     let cut = match kept.last() {
         Some((id, _)) => doc.layers.iter().position(|layer| layer.id == *id).ok_or_else(|| unsupported("PDF vector layer disappeared"))?,
@@ -378,7 +472,8 @@ fn make_page(
         let visible = parent_visible && layer.visible;
         if visible
             && options.vectors
-            && matches!(layer.content, LayerContent::Shape(_) | LayerContent::Text(_))
+            && (matches!(layer.content, LayerContent::Shape(_) | LayerContent::Text(_))
+                || matches!(&layer.content, LayerContent::Smart(smart) if artwork::is_svg_layer(doc, smart)))
             && !kept_ids.contains(&layer.id)
             && fallback.len() < 32
         {
@@ -408,7 +503,11 @@ fn make_page(
     check_memory(*budget, context.memory_limit)?;
     let base = raster_data(&backdrop, rect, context)?;
     let mut content = String::new();
+    if options.trim_mm.is_some() {
+        content.push_str(&format!("q {x:.8} {y:.8} {aw:.8} {ah:.8} re W n\n"));
+    }
     let mut overlays = Vec::new();
+    let mut forms = Vec::new();
     let mut run = Vec::new();
     let mut candidates = kept.into_iter().rev().peekable();
     for layer in doc.layers.iter().skip(cut).filter(|layer| layer.visible) {
@@ -417,16 +516,27 @@ fn make_page(
             let Some((_, ops)) = candidates.next() else {
                 return Err(unsupported("PDF vector plan is incomplete"));
             };
-            let mut operations = vec![ContentOp::Save, ContentOp::Concat([unit, 0.0, 0.0, -unit, -f64::from(rect.x0) * unit, f64::from(rect.y1) * unit])];
+            let to_page = photocraft_geom::Affine { m: [unit, 0.0, 0.0, -unit, x - f64::from(rect.x0) * unit, y + f64::from(rect.y1) * unit] };
+            let ops = match ops {
+                VectorLayer::Paths(ops) => ops,
+                VectorLayer::Form(form) => {
+                    let placement = artwork::matrix(to_page.mul(&form.transform)).ok_or_else(|| unsupported("Invalid PDF artwork transform"))?;
+                    content.push_str(&format!("q\n{placement}/Vector{} Do Q\n", forms.len()));
+                    forms.push(form);
+                    continue;
+                }
+            };
+            let mut operations = vec![ContentOp::Save];
             for mut op in ops {
-                if let ContentOp::Path(path) = &mut op
-                    && let Some(transform) = &colors.transform
-                {
-                    if let Some((fill, _)) = &mut path.fill {
-                        convert_color(fill, transform, colors.mode)?;
-                    }
-                    if let Some(stroke) = &mut path.stroke {
-                        convert_color(&mut stroke.color, transform, colors.mode)?;
+                if let ContentOp::Path(path) = &mut op {
+                    artwork::scale_path(path, to_page, unit);
+                    if let Some(transform) = &colors.transform {
+                        if let Some((fill, _)) = &mut path.fill {
+                            convert_color(fill, transform, colors.mode)?;
+                        }
+                        if let Some(stroke) = &mut path.stroke {
+                            convert_color(&mut stroke.color, transform, colors.mode)?;
+                        }
                     }
                 }
                 operations.push(op);
@@ -440,13 +550,16 @@ fn make_page(
         }
     }
     flush_raster_run(&mut run, &mut overlays, &mut content, doc, rect, context)?;
+    if options.trim_mm.is_some() {
+        content.push_str("Q\n");
+    }
     Ok(PageData {
         mode: colors.mode,
         icc: colors.icc.clone(),
         page: PrintPage {
             paper: (pw, ph),
             image: Some(base.image),
-            rect: (0.0, 0.0, pw, ph),
+            rect: size.artwork,
             marks: Marks::default(),
             description: None,
             label: None,
@@ -457,6 +570,9 @@ fn make_page(
         transparency: options.transparency,
         alpha: base.alpha,
         overlays,
+        forms,
+        crop_marks: options.crop_marks,
+        custom_trim: options.trim_mm.is_some(),
     })
 }
 
@@ -474,10 +590,8 @@ fn flush_raster_run(
     let mut one = doc.clone();
     one.layers = std::mem::take(run);
     let image = raster_data(&one, rect, context)?;
-    let unit = 72.0 / f64::from(doc.resolution_dpi);
-    let (pw, ph) = (f64::from(rect.width()) * unit, f64::from(rect.height()) * unit);
-    // Only a resource invocation is mapped here; COS owns object layout and serialization.
-    content.push_str(&format!("q {pw} 0 0 {ph} 0 0 cm /Raster{} Do Q\n", overlays.len()));
+    let (x, y, w, h) = page_size(rect, doc, context.options).artwork;
+    content.push_str(&format!("q {w:.8} 0 0 {h:.8} {x:.8} {y:.8} cm /Raster{} Do Q\n", overlays.len()));
     overlays.push(image);
     Ok(())
 }
@@ -485,13 +599,18 @@ fn flush_raster_run(
 fn raster_data(doc: &Document, rect: Rect, context: &PrintContext<'_>) -> Result<RasterData, IoError> {
     let (options, colors, ctl) = (context.options, context.colors, context.ctl);
     let fmt = PixelFormat::new(doc.mode, doc.depth, true);
-    let scale = f64::from(options.raster_ppi.unwrap_or(doc.resolution_dpi).min(doc.resolution_dpi) / doc.resolution_dpi);
+    let scale = raster_scale(rect, doc, options);
     let resized = if scale < 1.0 {
         let source = photocraft_compose::composite_to_surface_with_interrupt(doc, rect, fmt, None, ctl).map_err(|_| IoError::Cancelled)?;
-        Some(
-            photocraft_algo::resample::resize_surface_with_interrupt(&source, scale, scale, photocraft_algo::resample::Resample::BicubicSharper, ctl)
-                .map_err(|_| IoError::Cancelled)?,
-        )
+        let filter = photocraft_algo::resample::Resample::BicubicSharper;
+        let resized = if options.trim_mm.is_some() {
+            let local = Rect::from_xywh(0, 0, rect.width(), rect.height());
+            let source = source.translated(rect.x0.saturating_neg(), rect.y0.saturating_neg(), rect);
+            photocraft_algo::resample::resize_surface_in_canvas_with_interrupt(&source, scale, scale, filter, local, ctl)
+        } else {
+            photocraft_algo::resample::resize_surface_with_interrupt(&source, scale, scale, filter, ctl)
+        };
+        Some(resized.map_err(|_| IoError::Cancelled)?)
     } else {
         None
     };
@@ -565,6 +684,9 @@ fn raster_data(doc: &Document, rect: Rect, context: &PrintContext<'_>) -> Result
 pub fn export(doc: &Document, options: &PdfOptions, spots: bool, xmp: Option<&str>, ctl: &Interrupt) -> Result<ExportResult, IoError> {
     // Preserve the existing plates-only workflow for a single Multichannel document.
     if doc.mode == ColorMode::Multichannel {
+        if options.trim_mm.is_some() || options.crop_marks {
+            return Err(unsupported("Custom PDF page sizes and crop marks require RGB, Gray or CMYK documents"));
+        }
         if options.standard != PdfStandard::None || options.color_mode.is_some() || options.destination_profile.is_some() {
             return Err(unsupported("Convert a Multichannel document to RGB, Gray or CMYK before choosing print color settings"));
         }
@@ -640,14 +762,17 @@ fn document_pages(doc: &Document, options: &PdfOptions, spots: bool, memory_limi
     if doc.icc_profile.is_none() {
         warnings.push("PDF source was untagged; the working color profile was assumed".into());
     }
-    if doc.resolution_dpi < 300.0 || options.raster_ppi.is_some_and(|p| p < 300.0) {
-        warnings.push("PDF raster resolution is below 300 PPI; check the printer's requirements".into());
-    }
     if !options.transparency {
         warnings.push("PDF transparency was composited over white paper".into());
     }
     let artboards = doc.artboards();
     let rects: Vec<_> = if artboards.is_empty() { vec![doc.bounds()] } else { artboards.iter().map(|(_, _, a)| a.rect).collect() };
+    if rects.iter().filter(|r| r.width() > 0 && r.height() > 0).any(|rect| {
+        let ppi = 72.0 / page_size(*rect, doc, options).unit;
+        ppi.min(options.raster_ppi.map_or(ppi, f64::from)) < 300.0
+    }) {
+        warnings.push("PDF raster resolution is below 300 PPI; check the printer's requirements".into());
+    }
     let plates = if spots { super::plate_channels(doc).count() as u64 } else { 0 };
     let retained = rects.iter().fold(0u64, |sum, rect| {
         sum.saturating_add(image_memory(raster_rect(*rect, doc, options), &colors, options))
@@ -656,7 +781,7 @@ fn document_pages(doc: &Document, options: &PdfOptions, spots: bool, memory_limi
     let temporary = rects
         .iter()
         .map(|rect| {
-            let pixels = if options.raster_ppi.is_some_and(|ppi| ppi < doc.resolution_dpi) {
+            let pixels = if raster_scale(*rect, doc, options) < 1.0 {
                 // shortcut: bicubic downsampling retains the source surface; tile it when giant downsampled pages must fit.
                 super::rect_pixels(*rect)
             } else {
@@ -739,14 +864,51 @@ fn remove_paper_fill(pdf: &mut PdfDocument, page: &Dict, (width, height): (f64, 
     Ok(())
 }
 
+fn add_crop_marks(pdf: &mut PdfDocument, page: &mut Dict, (w, h): (f64, f64)) -> Result<(), IoError> {
+    use std::fmt::Write as _;
+    let reference = page.reference(b"Contents").ok_or_else(|| unsupported("PDF page contents missing"))?;
+    let object = pdf.get(reference);
+    let Object::Stream(stream) = object.as_ref() else {
+        return Err(unsupported("PDF page contents are not a stream"));
+    };
+    let content = stream.decoded_strict().map_err(cos_error)?;
+    let m = MARK_MARGIN;
+    let (right, top) = (m + w, m + h);
+    let mut body = format!("q 1 0 0 1 {m} {m} cm 0 0 {w:.8} {h:.8} re W n\n").into_bytes();
+    body.extend(content);
+    let mut marks = String::from("\nQ\nq 0 G 0.25 w\n");
+    for y in [m, top] {
+        let _ = writeln!(marks, "3 {y:.8} m 15 {y:.8} l {:.8} {y:.8} m {:.8} {y:.8} l", right + 3.0, right + 15.0);
+    }
+    for x in [m, right] {
+        let _ = writeln!(marks, "{x:.8} 3 m {x:.8} 15 l {x:.8} {:.8} m {x:.8} {:.8} l", top + 3.0, top + 15.0);
+    }
+    marks.push_str("S Q\n");
+    body.extend(marks.bytes());
+    pdf.set(reference, Stream::flate(Dict::new(), &body));
+    let pdf_box = |values: [f64; 4]| Object::Array(values.into_iter().map(Object::from).collect());
+    page.set(b"MediaBox".to_vec(), pdf_box([0.0, 0.0, right + m, top + m]));
+    let trim = pdf_box([m, m, right, top]);
+    page.set(b"TrimBox".to_vec(), trim.clone());
+    // An omitted BleedBox defaults to the CropBox and would include the marks.
+    page.set(b"BleedBox".to_vec(), trim);
+    Ok(())
+}
+
 fn finish(bytes: Vec<u8>, pages: &[PageData], options: &PdfOptions, title: &str, source_xmp: Option<&str>, ctl: &Interrupt) -> Result<Vec<u8>, IoError> {
     let mut hash = blake3::Hasher::new();
     hash.update(&bytes);
     hash.update(title.as_bytes());
     for page in pages {
-        hash.update(&[u8::from(page.transparency)]);
+        hash.update(&[u8::from(page.transparency), u8::from(page.crop_marks)]);
         if let Some(alpha) = &page.alpha {
             hash.update(alpha);
+        }
+        for form in &page.forms {
+            for coordinate in form.bounds {
+                hash.update(&coordinate.to_le_bytes());
+            }
+            form.art.hash(&mut hash);
         }
         for overlay in &page.overlays {
             hash.update(&overlay.image.data);
@@ -815,7 +977,7 @@ fn finish(bytes: Vec<u8>, pages: &[PageData], options: &PdfOptions, title: &str,
             image.as_dict_mut().ok_or_else(|| unsupported("PDF image dictionary missing"))?.set(b"SMask".to_vec(), mask);
             pdf.set(image_ref, image);
         }
-        if !source.overlays.is_empty() {
+        if !source.overlays.is_empty() || !source.forms.is_empty() {
             let mut xobjects = resources.get(b"XObject").and_then(|o| pdf.dict(o)).ok_or_else(|| unsupported("PDF image resources missing"))?;
             for (index, overlay) in source.overlays.iter().enumerate() {
                 cancelled(ctl)?;
@@ -828,6 +990,15 @@ fn finish(bytes: Vec<u8>, pages: &[PageData], options: &PdfOptions, title: &str,
                 }
                 xobjects.set(format!("Raster{index}").into_bytes(), pdf.add(Stream::flate(image, &overlay.image.data)));
             }
+            let default_space = match source.mode {
+                ColorMode::Rgb => "DefaultRGB",
+                ColorMode::Cmyk => "DefaultCMYK",
+                _ => "DefaultGray",
+            };
+            for (index, form) in source.forms.iter().enumerate() {
+                cancelled(ctl)?;
+                xobjects.set(format!("Vector{index}").into_bytes(), form.art.write(&mut pdf, form.bounds, &color_space, default_space));
+            }
             resources.set(b"XObject".to_vec(), xobjects);
         }
         let mut group = Dict::new();
@@ -837,7 +1008,14 @@ fn finish(bytes: Vec<u8>, pages: &[PageData], options: &PdfOptions, title: &str,
         group.set(b"I".to_vec(), true);
         page.set(b"Group".to_vec(), group);
         page.set(b"Resources".to_vec(), resources);
-        if options.standard == PdfStandard::X4 {
+        if source.crop_marks {
+            add_crop_marks(&mut pdf, &mut page, source.page.paper)?;
+        } else if source.custom_trim {
+            let (w, h) = source.page.paper;
+            let bounds = artwork::numbers([0.0, 0.0, w, h]);
+            page.set(b"MediaBox".to_vec(), bounds.clone());
+            page.set(b"TrimBox".to_vec(), bounds);
+        } else if options.standard == PdfStandard::X4 {
             let media = page.get(b"MediaBox").cloned().ok_or_else(|| unsupported("PDF page size missing"))?;
             page.set(b"TrimBox".to_vec(), media);
         }

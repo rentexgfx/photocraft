@@ -51,6 +51,9 @@ craft-kra = { workspace = true }
 craft-xcf = { workspace = true }
 craft-pdn = { workspace = true }
 craft-svg = { workspace = true }
+# Match craft-svg's pinned geometry and curve-preserving boolean operations.
+vectorcraft-geom = { git = "https://github.com/storytold/vectorcraft.git", rev = "6b3a6b8788ebcb420d69449199cbdf323888d27e" }
+vectorcraft-pathops = { git = "https://github.com/storytold/vectorcraft.git", rev = "6b3a6b8788ebcb420d69449199cbdf323888d27e" }
 craft-tiff = { workspace = true }
 craft-crs = { workspace = true }
 craft-xml = { workspace = true }
@@ -61,6 +64,9 @@ blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # pdn.rs inflates Paint.NET's gzip pixel chunks.
 flate2 = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The pinned encoder exposes row streaming. Its decoder accepts a byte slice, so the DTF
+# staged verifier uses the streaming reader from the same already-locked PNG library.
+png = "0.18"
 # The SVG fallback font search keeps each font file's character map (already in the tree through usvg).
 ttf-parser = { version = "0.25", default-features = false }
 # PDF import (pdf_import.rs): craft-pdf rasterizes pages in pure Rust; no shared library ships.

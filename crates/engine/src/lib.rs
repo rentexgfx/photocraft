@@ -17,6 +17,7 @@ mod clip_group;
 pub mod color_channels;
 mod crop_fill;
 pub mod display_color;
+pub mod dtf;
 pub mod doc_path;
 pub mod filters;
 pub mod filters_ext;
@@ -201,6 +202,7 @@ pub(crate) fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_do
 
 #[derive(Default)]
 pub struct Session {
+    pub(crate) dtf_prepared: Option<Arc<dtf::Prepared>>,
     docs: Vec<DocState>,
     /// Override Open belongs only to one Batch scratch session, never to caller preferences.
     pub(crate) batch_open: Option<file_cmds::BatchOpen>,

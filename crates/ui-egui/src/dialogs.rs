@@ -611,6 +611,8 @@ fn default_max_width(d: &Dialog, compact: bool, curves: bool, about_tabs: bool, 
 }
 
 pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
+    dtf_export::close_if_removed(app);
     if crate::guide_edit::sync(app) {
         ctx.request_repaint();
     }
@@ -621,6 +623,11 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let top = dialogs.last().map(|d| d.id);
     let mut shown = Vec::new();
     for d in dialogs {
+        #[cfg(not(target_arch = "wasm32"))]
+        if d.fields.contains_key("__dtf") {
+            dtf_export::show(app, ctx, top == Some(d.id));
+            continue;
+        }
         let lang = if crate::prefs_ui::is_preferences(&d.fields) {
             crate::i18n::Lang::from_pref(d.fields.get("values").and_then(|v| v.pointer("/interface/language")).and_then(Value::as_str).unwrap_or("auto"))
         } else {
@@ -1369,6 +1376,8 @@ pub mod duplicate_layer_ui;
 pub mod edit_history;
 pub mod equalize_ui;
 pub mod export_dialog;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod dtf_export;
 pub(crate) mod fade_modes;
 pub mod file_ui;
 pub mod fill_ui;

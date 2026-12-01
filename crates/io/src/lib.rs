@@ -50,6 +50,7 @@ pub mod export_estimate;
 mod exr_native;
 pub mod exr_parts;
 mod flat;
+pub mod dtf_png;
 pub mod gradient_bake;
 pub mod guides_map;
 mod png_steps;

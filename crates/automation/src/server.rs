@@ -244,6 +244,11 @@ pub struct SaveParams {
     /// Downsample only, in PPI; unset retains document resolution.
     #[serde(default, rename = "pdfRasterPpi")]
     pub pdf_raster_ppi: Option<f32>,
+    /// Finished page size [width, height] in millimeters.
+    #[serde(default, rename = "pdfTrimMm")]
+    pub pdf_trim_mm: Option<[f64; 2]>,
+    #[serde(default, rename = "pdfCropMarks")]
+    pub pdf_crop_marks: Option<bool>,
     /// .pcraft: request the flattened document at its canvas size as `composite/full.png`.
     /// The save may omit it; check the manifest's `full_composite` member. Off by default.
     #[serde(default, rename = "pcraftFullComposite")]
@@ -1306,6 +1311,12 @@ impl PhotocraftMcp {
         }
         if let Some(value) = p.pdf_raster_ppi {
             pdf_params["pdfRasterPpi"] = json!(value);
+        }
+        if let Some(value) = p.pdf_trim_mm {
+            pdf_params["pdfTrimMm"] = json!(value);
+        }
+        if let Some(value) = p.pdf_crop_marks {
+            pdf_params["pdfCropMarks"] = json!(value);
         }
         let pdf_request = match photocraft_engine::file_cmds::PdfParams::parse(&pdf_params, "save") {
             Ok(request) => request,

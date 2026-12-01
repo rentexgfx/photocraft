@@ -2,7 +2,6 @@
 //! bit depth) conversions, Duplicate.
 
 use std::collections::HashSet;
-use std::convert::Infallible;
 
 use photocraft_algo::resample::{Resample, crop_surface, largest_resize_rect, resize_surface_in_canvas, scaled_rect, translate_surface};
 use photocraft_color::{ColorMode, SampleType};
@@ -367,6 +366,23 @@ pub(crate) fn resample_doc(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
 
 /// Resize document content while optionally retaining layer-effect sizes in pixels.
 fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool) -> Result<()> {
+    resample_snapshot(doc, cmd, nw, nh, filter, scale_styles, None)
+}
+
+pub(crate) fn resample_doc_dtf(doc: &mut Document, nw: u32, nh: u32, filter: Resample, ctl: &photocraft_raster::Interrupt<'_>) -> Result<()> {
+    check_resample_budget("dtf.analyze", doc, nw, nh, "Reduce the DTF print size or PPI")?;
+    resample_snapshot(doc, "dtf.analyze", nw, nh, filter, true, Some(ctl))
+}
+
+fn resample_snapshot(
+    doc: &mut Document,
+    cmd: &str,
+    nw: u32,
+    nh: u32,
+    filter: Resample,
+    scale_styles: bool,
+    ctl: Option<&photocraft_raster::Interrupt<'_>>,
+) -> Result<()> {
     let (ow, oh) = (doc.size.width, doc.size.height);
     let (sx, sy) = (nw as f64 / ow.max(1) as f64, nh as f64 / oh.max(1) as f64);
     if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
@@ -376,9 +392,22 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     // Content that reaches the canvas edge keeps it: a Background stays opaque to the border.
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
+    let mut cancelled = false;
+    let resize = |surf: &Surface, method| match ctl {
+        Some(ctl) => photocraft_algo::resample::resize_surface_in_canvas_with_interrupt(surf, sx, sy, method, canvas, ctl).map_err(|_| EngineError::Cancelled),
+        None => Ok(resize_surface_in_canvas(surf, sx, sy, method, canvas)),
+    };
     for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
-        *surf = resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas);
+        if !cancelled {
+            match resize(surf, if is_mask { Resample::Bilinear } else { filter }) {
+                Ok(out) => *surf = out,
+                Err(_) => cancelled = true,
+            }
+        }
     });
+    if cancelled {
+        return Err(EngineError::Cancelled);
+    }
     let k = ((sx + sy) / 2.0) as f32;
     for_each_layer(&mut doc.layers, &mut |l| {
         if scale_styles {
@@ -393,16 +422,16 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
         }
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-        ch.surface = resize_surface_in_canvas(&ch.surface, sx, sy, Resample::Bilinear, canvas);
+        ch.surface = resize(&ch.surface, Resample::Bilinear)?;
     }
     if let Some(sel) = &doc.selection {
-        doc.selection = Some(resize_surface_in_canvas(sel, sx, sy, Resample::Bilinear, canvas));
+        doc.selection = Some(resize(sel, Resample::Bilinear)?);
     }
     // Vector geometry, guides and marks scale with the pixels; vectors re-render sharp.
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = Size::new(nw, nh);
-    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
-    let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    crate::canvas_geom::refresh_controlled(doc, crate::canvas_geom::Refresh::All, ctl).map_err(|_| EngineError::Cancelled)?;
+    crate::smart_cmds::restore_unrendered(doc, taken, |c| resize(c, filter))?;
     Ok(())
 }
 

@@ -236,14 +236,14 @@ pub fn atomic_write_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, byt
 
 /// [`atomic_write_with`] reporting write progress (see [`atomic_write_progress`]).
 pub fn atomic_write_with_progress(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
-    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
+    replace_with(fs, retry, path, true, None, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
 }
 
 /// [`atomic_write`] that never follows a symlink at `path`: a link there is replaced by the new
 /// file (the rename swaps the directory entry), so a link planted between a caller's own check
 /// and this write cannot carry it outside the folder (a store managing its own entries).
 pub fn atomic_write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with(&RealFs, RenameRetry::platform(), path, false, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
+    replace_with(&RealFs, RenameRetry::platform(), path, false, None, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
 }
 
 /// [`atomic_write`] for a file serialized as it is written (#6607): `write` fills the temporary
@@ -268,7 +268,7 @@ pub fn atomic_write_stream_progress(path: &Path, expected_len: u64, progress: &d
 
 /// [`atomic_write_stream`] through an explicit file system and retry policy.
 pub fn atomic_write_stream_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
-    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_stream(tmp, write))
+    replace_with(fs, retry, path, true, None, &mut |tmp| fs.write_new_stream(tmp, write))
 }
 
 /// A stream reporting how far it has got (see [`atomic_write_stream_progress`]), every
@@ -311,7 +311,23 @@ impl Seek for Progress<'_, '_> {
 
 /// The steps every atomic write shares: `write_tmp` fills a fresh temporary file beside the
 /// target, which is then renamed over it.
-fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool, write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+type StagedCheck<'a> = (bool, &'a mut dyn FnMut(&Path) -> io::Result<()>);
+
+/// Verify the synced staging file before publishing it. An unconfirmed overwrite uses
+/// an exclusive hard link so a file created by another writer is never replaced.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_write_verified(path: &Path, overwrite: bool, write: &mut StreamWriter<'_>, verify: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    replace_with(&RealFs, RenameRetry::platform(), path, false, Some((overwrite, verify)), &mut |tmp| RealFs.write_new_stream(tmp, write))
+}
+
+fn replace_with(
+    fs: &dyn AtomicFs,
+    retry: RenameRetry,
+    path: &Path,
+    follow: bool,
+    check: Option<StagedCheck<'_>>,
+    write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let target = if follow { resolve_symlink(path).map_err(|e| context(e, format!("cannot save {}", path.display())))? } else { path.to_path_buf() };
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", path.display())))?;
     let dir = match target.parent() {
@@ -357,7 +373,25 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     // Replacing an existing file goes through `replace_existing`, which on Windows is the one
     // call that can keep the destination's DACL and named streams; creating a new one is a
     // plain rename, with nothing to preserve.
-    let swap = || if replacing { fs.replace_existing(&tmp, &target) } else { fs.rename(&tmp, &target) };
+    let mut exclusive = false;
+    if let Some((overwrite, verify)) = check {
+        if let Err(error) = verify(&tmp) {
+            let _ = fs.remove(&tmp);
+            return Err(error);
+        }
+        exclusive = !overwrite;
+    }
+    let swap = || {
+        if exclusive {
+            std::fs::hard_link(&tmp, &target)?;
+            let _ = fs.remove(&tmp);
+            Ok(())
+        } else if replacing {
+            fs.replace_existing(&tmp, &target)
+        } else {
+            fs.rename(&tmp, &target)
+        }
+    };
     if let Err(e) = retry_rename(retry, swap) {
         let _ = fs.remove(&tmp);
         return Err(rename_error(e, path));

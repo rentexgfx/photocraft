@@ -130,6 +130,15 @@ pub fn stats() -> (Snapshot, Budgets, u64) {
 /// A bounded temporary working set. Callers retain the guard until the allocation is released.
 pub struct Reservation(u64);
 
+impl Reservation {
+    /// Release a completed phase's working set while keeping the result's bytes reserved.
+    pub fn shrink_to(&mut self, bytes: u64) {
+        let released = self.0.saturating_sub(bytes);
+        self.0 -= released;
+        RESERVED.fetch_sub(released, Ordering::AcqRel);
+    }
+}
+
 pub fn try_reserve(bytes: u64) -> Result<Reservation, String> {
     let (_, b, _) = stats();
     RESERVED

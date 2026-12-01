@@ -362,21 +362,42 @@ pub(crate) fn map_missing_font_type<E>(layers: &mut [Layer], map: &mut dyn FnMut
 }
 
 pub(crate) fn refresh(doc: &mut Document, what: Refresh) {
-    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
-        for l in layers {
-            match &mut l.content {
-                LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
-                LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
-                LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
-                LayerContent::Smart(_) if what == Refresh::All => {
-                    let _ = crate::smart_cmds::refresh_layer(snapshot, l);
+    let _ = refresh_controlled(doc, what, None);
+}
+
+pub(crate) fn refresh_controlled(
+    doc: &mut Document,
+    what: Refresh,
+    ctl: Option<&photocraft_raster::Interrupt<'_>>,
+) -> std::result::Result<(), photocraft_raster::Cancelled> {
+    fn rec(
+        snapshot: &Document,
+        layers: &mut [Layer],
+        what: Refresh,
+        ctl: Option<&photocraft_raster::Interrupt<'_>>,
+    ) -> std::result::Result<(), photocraft_raster::Cancelled> {
+        for layer in layers {
+            if let Some(ctl) = ctl {
+                ctl.check()?;
+            }
+            match &mut layer.content {
+                LayerContent::Group(group) => rec(snapshot, &mut group.children, what, ctl)?,
+                LayerContent::Shape(shape) => crate::vector_cmds::refresh_shape(snapshot, shape),
+                LayerContent::Text(text) if what == Refresh::All && !keeps_own_pixels(text) => crate::type_cmds::refresh(snapshot, text),
+                LayerContent::Smart(smart) if what == Refresh::All => {
+                    // DTF freezes what was visible at capture. A linked source may have been
+                    // changed on disk since then; leave its stored pixels for the resample fallback.
+                    if ctl.is_none() || !matches!(smart.source, photocraft_doc::SmartSource::Linked { .. }) {
+                        let _ = crate::smart_cmds::refresh_layer(snapshot, layer);
+                    }
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
     let snapshot = doc.clone();
-    rec(&snapshot, &mut doc.layers, what);
+    rec(&snapshot, &mut doc.layers, what, ctl)
 }
 
 /// Image › Image Rotation by a right angle or a flip.

@@ -1,5 +1,6 @@
 //! Selection and page-group order are local dialog state; export is an engine operation.
-use super::*;
+use super::Prompt;
+use crate::PhotocraftApp;
 use photocraft_doc::DocId;
 use photocraft_engine::file_cmds::pdf_export::{self, Plan};
 use serde_json::{Value, json};
@@ -111,12 +112,20 @@ impl Selection {
                     let response = ui
                         .vertical(|ui| {
                             ui.horizontal(|ui| {
-                                let handle = ui.add(egui::Label::new("⠿").sense(egui::Sense::drag())).on_hover_text(tl!("Drag to reorder"));
+                                let label = tl!("Drag to reorder");
+                                let height = ui.spacing().interact_size.y;
+                                let handle = crate::widgets::drag_grip(ui, height, label).on_hover_text(label);
                                 handle.dnd_set_drag_payload(row.id);
-                                let checkbox = crate::widgets::checkbox(ui, &mut row.selected, "");
-                                let label = crate::widgets::elided_label(ui, &row.name, (ui.available_width() - 155.0).max(50.0))
+                                let (rect, checkbox) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+                                let checkbox = checkbox.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if checkbox.clicked() {
+                                    row.selected = !row.selected;
+                                }
+                                checkbox.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), row.selected, &row.name));
+                                let tokens = crate::theme::Tokens::get(ui.ctx());
+                                crate::widgets::check_box(ui.painter(), rect, row.selected, checkbox.hovered(), checkbox.is_pointer_button_down_on(), &tokens);
+                                crate::widgets::elided_label(ui, &row.name, (ui.available_width() - 155.0).max(50.0))
                                     .on_hover_text(row.path.as_deref().unwrap_or(&row.name));
-                                checkbox.labelled_by(label.id);
                                 if ui.add_enabled(index > 0, egui::Button::new(tl!("Move Up"))).clicked() {
                                     movement = Some((row.id, index.saturating_sub(1), false));
                                 }
@@ -156,16 +165,16 @@ impl Selection {
                 });
             }
         });
-        if let Some((id, mut to, insertion_slot)) = movement {
-            if let Some(from) = self.rows.iter().position(|r| r.id == id) {
-                if insertion_slot && from < to {
-                    to = to.saturating_sub(1);
-                }
-                if to >= len {
-                    to = len.saturating_sub(1);
-                }
-                self.move_row(from, to);
+        if let Some((id, mut to, insertion_slot)) = movement
+            && let Some(from) = self.rows.iter().position(|r| r.id == id)
+        {
+            if insertion_slot && from < to {
+                to = to.saturating_sub(1);
             }
+            if to >= len {
+                to = len.saturating_sub(1);
+            }
+            self.move_row(from, to);
         }
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut self.separate, false, tl!("All in one PDF"));
@@ -203,10 +212,10 @@ pub(super) fn browse(app: &mut PhotocraftApp) {
         }
         Ok(Value::Null)
     });
-    if let Err(error) = result {
-        if let Some(p) = &mut app.pdf_options {
-            p.error = Some(error);
-        }
+    if let Err(error) = result
+        && let Some(p) = &mut app.pdf_options
+    {
+        p.error = Some(error);
     }
 }
 

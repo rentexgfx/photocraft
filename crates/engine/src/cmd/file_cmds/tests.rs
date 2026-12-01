@@ -2102,7 +2102,7 @@ fn transparent_pdf_opens_and_places_without_a_white_backdrop() {
     })
     .unwrap();
     s.execute("file.saveACopy", json!({"path": path, "pdfTransparency": true})).unwrap();
-    s.execute("file.open", json!({"path": path})).unwrap();
+    s.execute("file.openAs", json!({"path": path})).unwrap();
     assert_eq!(composite(&s, 4, 4)[3], 0.0);
 
     s.execute("file.new", json!({"width": 100, "height": 80, "background": "#0000ff"})).unwrap();

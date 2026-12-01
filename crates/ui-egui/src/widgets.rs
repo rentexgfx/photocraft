@@ -78,6 +78,24 @@ pub use units::{
     value_field_int, value_field_len, value_field_prec, value_field_prec_blank, value_field_units,
 };
 
+/// Draw a two-column drag grip without relying on a font glyph.
+pub(crate) fn drag_grip(ui: &mut Ui, height: f32, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(12.0, height), Sense::drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::Grab);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let tokens = Tokens::get(ui.ctx());
+    let tint = if response.hovered() || response.dragged() { tokens.text } else { tokens.icon };
+    for col in [-2.0, 2.0] {
+        for row in [-4.0, 0.0, 4.0] {
+            ui.painter().circle_filled(rect.center() + vec2(col, row), 1.1, tint);
+        }
+    }
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests;
 

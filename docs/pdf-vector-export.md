@@ -1,12 +1,12 @@
 # PDF vector export
 
-Updated 2026-11-25 for PDF transparency on export and import.
+Updated 2026-12-01 for physical trim size, crop marks, and SVG vector artwork.
 
 ## Print delivery
 
 File › Save As and Save a Copy to PDF open **Save as PDF**. Choose ordinary PDF or
 PDF/X-4:2008, document/RGB/CMYK/Grayscale process colors, destination ICC profile,
-printer output-condition ICC profile, transparency, vector data, and optional raster PPI.
+printer output-condition ICC profile, transparency, vector data, custom trim size in millimeters, crop marks, and optional raster PPI.
 PDF is a delivery copy: keep the layered master as `.pcraft` or PSD.
 
 Color conversion uses `craft-cms` on exported pixels and supported vector colors, without
@@ -28,10 +28,13 @@ and choose **Media Box** to keep the page size. To check the result against a co
 backdrop, use **File > Place Embedded** on a document with a contrasting background.
 
 Images are 8-bit and losslessly compressed. The exporter accepts 8/16/32-bit source documents.
-Optional PPI reduces raster resolution only, without upsampling or changing physical page
-dimensions or vector coordinates. Bleed, crop marks and PDF/X-1a are outside this version.
+Custom trim size fits the document or artboard proportionally and centers it on the finished
+page. Crop marks add a margin outside the TrimBox. PDF export does not add bleed.
+Optional PPI limits raster resolution at the exported size without upsampling. For a 70 × 35 mm
+coupon, set Custom trim size to 70 and 35, enable Crop marks, and choose 300 PPI if the printer
+requests it. Vector resolution is independent of PPI.
 
-Supported solid shapes, open strokes, joined contours and text outlines remain vector even with an ICC
+Supported solid and gradient shapes, open strokes, joined contours and text outlines remain vector even with an ICC
 profile, interleaved with independent Normal-blend raster runs in their original paint order.
 Ordinary unit-opacity pass-through groups and Normal groups containing only independent
 Normal content preserve their children's vectors. Normal images, Smart Objects and individually
@@ -46,7 +49,11 @@ operations force the prefix beneath them into the composite. When color-profile 
 composited in source space before conversion. With transparency disabled, the affected stack stays flattened over white and only
 supported top vectors remain. Artboard pages keep their own background/clipping, labels and
 supported mixed content.
-This is not automatic tracing or an editable PDF round trip.
+Embedded SVG Smart Objects in an sRGB export keep supported affine transforms, paths,
+padded linear and radial gradients with uniform stop opacity, and strokes. SVG filters,
+masks, variable stop opacity, and other paints the PDF exporter cannot reproduce use the
+existing preview with a warning. A PDF editor reconstructs objects from the PDF drawing
+commands. The layered master remains the source for edits.
 
 Full-resolution rasterization and sample conversion run in bounded row bands, using the
 existing compositor's parallel work within each band. The automatic export budget follows
@@ -73,14 +80,16 @@ Engine saves, action playback and MCP `save` share these parameters:
   "pdfOutputProfile": "working-cmyk",
   "pdfTransparency": true,
   "pdfIncludeVectors": true,
-  "pdfRasterPpi": 300
+  "pdfRasterPpi": 300,
+  "pdfTrimMm": [70, 35],
+  "pdfCropMarks": true
 }
 ```
 
 `pdfStandard` accepts `none`, `x4-2008` or `x4`; `pdfColorMode` accepts `document`, `rgb`,
 `cmyk` or `gray`. `pdfRasterPpi` is 1–30000 or null (keep resolution). Interactive saves
 accept profile identifiers or ICC file paths; restricted automation accepts identifiers
-only. A CLI can use these same parameters with `run --cmd file.saveACopy --params ...`.
+only. Use pdfTrimMm to set [width, height] in millimeters and pdfCropMarks to add marks outside the trim. A CLI can use these same parameters with `run --cmd file.saveACopy --params ...`.
 Omitting every print option retains legacy scripted-save behavior. Existing `pdfSpotPlates`
 continues to control spot plates. Multichannel documents retain their legacy plates-only
 export; convert their mode before requesting PDF/X or process-color conversion.

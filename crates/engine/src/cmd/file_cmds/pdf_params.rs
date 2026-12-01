@@ -6,7 +6,17 @@ use serde_json::Value;
 
 use crate::{EngineError, Result, Session};
 
-const KEYS: [&str; 7] = ["pdfStandard", "pdfColorMode", "pdfDestinationProfile", "pdfOutputProfile", "pdfTransparency", "pdfIncludeVectors", "pdfRasterPpi"];
+const KEYS: [&str; 9] = [
+    "pdfStandard",
+    "pdfColorMode",
+    "pdfDestinationProfile",
+    "pdfOutputProfile",
+    "pdfTransparency",
+    "pdfIncludeVectors",
+    "pdfRasterPpi",
+    "pdfTrimMm",
+    "pdfCropMarks",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfParams {
@@ -17,6 +27,8 @@ pub struct PdfParams {
     pub transparency: bool,
     pub vectors: bool,
     pub ppi: Option<f32>,
+    pub trim_mm: Option<[f64; 2]>,
+    pub crop_marks: bool,
 }
 
 impl Default for PdfParams {
@@ -29,6 +41,8 @@ impl Default for PdfParams {
             transparency: true,
             vectors: true,
             ppi: None,
+            trim_mm: None,
+            crop_marks: false,
         }
     }
 }
@@ -67,7 +81,18 @@ impl PdfParams {
                     .ok_or_else(|| bad("`pdfRasterPpi` must be 1..30000, or null to retain resolution".into()))? as f32,
             ),
         };
+        let invalid_trim = || bad("pdfTrimMm must be [width, height] in millimeters (0.1 to 5080), or null".into());
+        let trim_mm = match params.get("pdfTrimMm") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let Some([width, height]) = value.as_array().map(Vec::as_slice) else { return Err(invalid_trim()) };
+                let dimension = |v: &Value| v.as_f64().filter(|mm| (0.1..=5080.0).contains(mm)).ok_or_else(invalid_trim);
+                Some([dimension(width)?, dimension(height)?])
+            }
+        };
         Ok(Some(Self {
+            trim_mm,
+            crop_marks: super::save::tiff_bool_param(params, "pdfCropMarks", cmd)?.unwrap_or(false),
             standard,
             mode,
             ppi,
@@ -102,7 +127,14 @@ impl PdfParams {
             self.validate_automation()?;
         }
         if doc.mode == ColorMode::Multichannel && self.standard == PdfStandard::None && self.mode.is_none() && self.destination.is_empty() {
-            return Ok(PdfOptions { transparency: self.transparency, vectors: self.vectors, raster_ppi: self.ppi, ..Default::default() });
+            return Ok(PdfOptions {
+                transparency: self.transparency,
+                vectors: self.vectors,
+                raster_ppi: self.ppi,
+                trim_mm: self.trim_mm,
+                crop_marks: self.crop_marks,
+                ..Default::default()
+            });
         }
         let mode = self.mode.unwrap_or(doc.mode);
         let resolve = |spec: &str, mode| {
@@ -140,6 +172,8 @@ impl PdfParams {
             transparency: self.transparency,
             vectors: self.vectors,
             raster_ppi: self.ppi,
+            trim_mm: self.trim_mm,
+            crop_marks: self.crop_marks,
             intent: settings.intent(),
             black_point_compensation: settings.bpc,
         };
@@ -167,6 +201,8 @@ impl PdfParams {
         params["pdfTransparency"] = self.transparency.into();
         params["pdfIncludeVectors"] = self.vectors.into();
         params["pdfRasterPpi"] = self.ppi.map_or(Value::Null, Value::from);
+        params["pdfTrimMm"] = self.trim_mm.map_or(Value::Null, |size| serde_json::json!(size));
+        params["pdfCropMarks"] = self.crop_marks.into();
     }
 }
 
@@ -183,13 +219,16 @@ mod tests {
             json!({"pdfStandard":"x1a"}),
             json!({"pdfColorMode":"lab"}),
             json!({"pdfRasterPpi":0}),
+            json!({"pdfTrimMm":[70]}),
+            json!({"pdfTrimMm":[70,0]}),
+            json!({"pdfCropMarks":"yes"}),
             json!({"pdfRasterPpi":1e100}),
             json!({"pdfOutputProfile":false}),
         ] {
             assert!(PdfParams::parse(&params, "file.saveACopy").is_err(), "{params}");
         }
         assert_eq!(PdfParams::parse(&json!({}), "save").unwrap(), None);
-        let choice = PdfParams { standard: PdfStandard::X4, ppi: Some(300.0), ..Default::default() };
+        let choice = PdfParams { standard: PdfStandard::X4, ppi: Some(300.0), trim_mm: Some([70.0, 35.0]), crop_marks: true, ..Default::default() };
         let mut recorded = json!({});
         choice.record(&mut recorded);
         assert_eq!(PdfParams::parse(&recorded, "save").unwrap(), Some(choice));

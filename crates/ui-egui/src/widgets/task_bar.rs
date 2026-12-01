@@ -16,7 +16,7 @@
 //! As in the reference application its buttons have no tooltips, only a hover highlight; they
 //! still carry accessible names.
 
-use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Id, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
 
 use crate::state::TaskBarPlace;
 use crate::theme::Tokens;
@@ -114,7 +114,7 @@ pub fn show<R>(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if let Some(d) = grip(ui, t) {
+                    if let Some(d) = grip(ui) {
                         moved = Some(d);
                     }
                     let inner = contents(ui, &mut menu);
@@ -145,21 +145,9 @@ pub fn show<R>(
 }
 
 /// The grip: two columns of three dots. Returns the drag's movement this frame.
-fn grip(ui: &mut Ui, t: Tokens) -> Option<Vec2> {
-    let (rect, resp) = ui.allocate_exact_size(vec2(12.0, BUTTON), Sense::drag());
-    let resp = resp.on_hover_cursor(CursorIcon::Grab);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Move bar")));
-    let dot: Color32 = if resp.hovered() || resp.dragged() { t.text } else { t.icon };
-    for col in [-2.0, 2.0] {
-        for row in [-4.0, 0.0, 4.0] {
-            ui.painter().circle_filled(rect.center() + vec2(col, row), 1.1, dot);
-        }
-    }
-    if resp.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        return Some(resp.drag_delta()).filter(|d| *d != Vec2::ZERO);
-    }
-    None
+fn grip(ui: &mut Ui) -> Option<Vec2> {
+    let response = super::drag_grip(ui, BUTTON, tl!("Move bar"));
+    response.dragged().then(|| response.drag_delta()).filter(|delta| *delta != Vec2::ZERO)
 }
 
 /// The ⋯ button and its menu. Returns whether Hide bar was picked and the place Reset or Pin

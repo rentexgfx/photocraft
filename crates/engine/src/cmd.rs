@@ -71,6 +71,7 @@ pub mod channel_cmds;
 pub mod color_cmds;
 pub mod color_to_alpha_cmds;
 pub mod comps_cmds;
+mod dtf_cmds;
 pub mod contour_lib_cmds;
 #[cfg(test)]
 mod count_delete_group_tests;
@@ -1350,6 +1351,7 @@ fn build() -> Vec<CommandSpec> {
             journal: true,
         });
     }
+    v.extend(dtf_cmds::specs());
     v.extend(crate::layer_style::specs());
     v.extend(crate::contour_lib_cmds::specs());
     v.extend(crate::layer_list_cmds::specs());

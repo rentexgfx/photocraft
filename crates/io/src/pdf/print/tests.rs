@@ -213,7 +213,7 @@ fn icc_vectors_and_text_remain_paths_without_font_resources() {
 fn unsupported_effects_are_warned_and_kept_in_the_composite() {
     let mut doc = document(ColorMode::Rgb, SampleType::F32);
     let mut vector = shape();
-    vector.opacity = 0.5;
+    vector.blend = BlendMode::Multiply;
     doc.layers.push(vector);
     let (_, result) = parsed(&doc, &PdfOptions::default());
     assert!(result.warnings.iter().any(|w| w.contains("rasterized vector/text") && w.contains("Vector")));
@@ -449,7 +449,9 @@ fn an_independently_rasterized_shape_does_not_block_vectors_below_it() {
     let mut doc = document(ColorMode::Rgb, SampleType::F32);
     let mut faded = shape();
     faded.name = "Faded rule".into();
-    faded.opacity = 0.5;
+    if let LayerContent::Shape(shape) = &mut faded.content {
+        shape.feather = 1.0;
+    }
     doc.layers = vec![shape(), faded];
     let (pdf, result) = parsed(&doc, &PdfOptions::default());
     let content = String::from_utf8(pdf.get_page_content(pdf.get_pages()[&1]).unwrap()).unwrap();
@@ -694,4 +696,146 @@ fn a_documents_artboards_stay_together_in_a_combined_pdf() {
     assert!(pdf.catalog().unwrap().has(b"PageLabels"));
     let ctl = Interrupt::cancel_only(&|| true);
     assert!(matches!(export_documents(&[(&first, &options, None)], true, &ctl), Err(IoError::Cancelled)));
+}
+
+#[test]
+fn trim_marks_and_raster_ppi_follow_the_physical_export_size() {
+    let mut doc = document(ColorMode::Rgb, SampleType::U8);
+    doc.size = Size::new(1774, 887);
+    doc.resolution_dpi = 72.0;
+    let original = doc.clone();
+    let options = PdfOptions {
+        trim_mm: Some([70.0, 35.0]),
+        crop_marks: true,
+        raster_ppi: Some(300.0),
+        standard: PdfStandard::X4,
+        output_profile: Some(Builtin::CoatedCmyk.profile().to_bytes()),
+        ..Default::default()
+    };
+    let (pdf, result) = parsed(&doc, &options);
+    let page_id = pdf.get_pages()[&1];
+    let page = pdf.get_dictionary(page_id).unwrap();
+    let box_values = |key| page.get(key).unwrap().as_array().unwrap().iter().map(|v| f64::from(v.as_float().unwrap())).collect::<Vec<_>>();
+    let trim = box_values(b"TrimBox");
+    let media = box_values(b"MediaBox");
+    assert!((trim[2] - trim[0] - 70.0 * PT_PER_MM).abs() < 0.001);
+    assert!((trim[3] - trim[1] - 35.0 * PT_PER_MM).abs() < 0.001);
+    assert!(media[0] < trim[0] && media[1] < trim[1] && media[2] > trim[2] && media[3] > trim[3]);
+    assert_eq!(box_values(b"BleedBox"), trim);
+    let content = String::from_utf8(pdf.get_page_content(page_id).unwrap()).unwrap();
+    assert!(content.contains("re W n") && content.contains("0.25 w") && content.ends_with("S Q\n"));
+    let image = main_image(&pdf);
+    assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 827);
+    assert_eq!(image.dict.get(b"Height").unwrap().as_i64().unwrap(), 414);
+    assert!(image.dict.has(b"SMask"));
+    let intent = pdf.catalog().unwrap().get(b"OutputIntents").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+    let profile = pdf.get_dictionary(intent).unwrap().get(b"DestOutputProfile").unwrap().as_reference().unwrap();
+    let embedded_profile = pdf.get_object(profile).unwrap().as_stream().unwrap().decompressed_content().unwrap();
+    assert_eq!(embedded_profile.as_slice(), options.output_profile.unwrap().as_slice());
+    assert!(!result.warnings.iter().any(|w| w.contains("below 300 PPI")));
+    assert_eq!(doc, original);
+}
+
+#[test]
+fn placed_svg_keeps_gradients_opacity_transformed_strokes_and_warns_on_effects() {
+    use photocraft_doc::{SmartObject, SmartSource};
+    use photocraft_geom::Affine;
+    let mut doc = Document::new("Placed SVG", Size::new(120, 80), ColorMode::Rgb, SampleType::U8);
+    let make = |name: &str, body: &str| {
+        let bytes = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="50">{body}</svg>"#).into_bytes();
+        let smart = SmartObject::new(SmartSource::Embedded { file_name: format!("{name}.svg"), bytes: Arc::new(bytes) }, Affine::translate(10.0, 5.0), None);
+        Layer::new(name, LayerContent::Smart(smart))
+    };
+    doc.layers.push(make(
+        "SVG",
+        r##"
+        <defs>
+          <linearGradient id="l"><stop stop-color="#f00"/><stop offset=".3" stop-color="#0f0"/><stop offset="1" stop-color="#00f"/></linearGradient>
+          <radialGradient id="r" cx=".35" cy=".4"><stop stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient>
+        </defs>
+        <g transform="translate(6 3) rotate(12)" opacity=".8">
+          <rect x="3" y="2" width="32" height="20" fill="url(#l)" stroke="url(#r)" stroke-width="2" stroke-dasharray="3 2"/>
+          <circle cx="25" cy="24" r="8" fill="url(#r)"/>
+        </g>"##,
+    ));
+    let (pdf, result) = parsed(&doc, &PdfOptions::default());
+    let LayerContent::Smart(smart) = &doc.layers[0].content else { panic!("SVG fixture") };
+    let SmartSource::Embedded { bytes, .. } = &smart.source else { panic!("embedded fixture") };
+    let reference = crate::svg::rasterize_bounded(bytes, 1.0, 10_000).unwrap();
+    let rendered = crate::import_with_options("placed.pdf", &result.bytes, &crate::ImportOptions { pdf_dpi: 72.0, ..Default::default() }).unwrap().document;
+    let LayerContent::Raster(raster) = &rendered.layers[0].children().unwrap()[0].content else { panic!("PDF output raster") };
+    let mut error = 0.0;
+    let mut matching_area = 0;
+    for y in 1..49 {
+        for x in 1..59 {
+            let rgba = reference.get(x, y);
+            let inside = [(x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)].into_iter().all(|(x, y)| reference.get(x, y)[3] > 0.78);
+            if inside {
+                let actual = raster.rgba(x + 10, y + 5);
+                error += rgba.into_iter().zip(actual).map(|(a, b)| (a - b).abs()).sum::<f32>();
+                matching_area += 1;
+            }
+        }
+    }
+    assert!(matching_area > 300 && error / (matching_area as f32 * 4.0) < 0.035, "matched {matching_area} pixels, total error {error}");
+    let page = String::from_utf8(pdf.get_page_content(pdf.get_pages()[&1]).unwrap()).unwrap();
+    assert!(page.contains("/Vector0 Do") && !page.contains("/Raster0 Do"));
+    let forms: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_stream().ok())
+        .filter(|s| s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|name| name == b"Form"))
+        .collect();
+    assert!(forms.iter().any(|s| s.dict.has(b"Group")));
+    let paths = forms.iter().filter_map(|s| s.decompressed_content().ok()).map(|b| String::from_utf8(b).unwrap()).collect::<String>();
+    assert!(paths.contains(" cm") && paths.contains(" scn") && paths.contains(" SCN") && paths.contains("2 w"));
+    let mut shading_types: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_dict().ok())
+        .filter_map(|d| d.get(b"Shading").and_then(lopdf::Object::as_dict).ok())
+        .filter_map(|d| d.get(b"ShadingType").and_then(lopdf::Object::as_i64).ok())
+        .collect();
+    shading_types.sort_unstable();
+    assert_eq!(shading_types, [2, 3, 3]);
+    assert!(!result.warnings.iter().any(|w| w.contains("rasterized vector/text")));
+    doc.layers.push(make(
+        "Blurred SVG",
+        r##"<defs><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs>
+        <rect x="5" y="5" width="20" height="10" filter="url(#f)" fill="#f00"/>"##,
+    ));
+    let (_, result) = parsed(&doc, &PdfOptions::default());
+    assert!(result.warnings.iter().any(|w| w.contains("rasterized vector/text") && w.contains("Blurred SVG")));
+}
+
+#[test]
+fn shape_gradient_aligned_stroke_and_opacity_keep_pdf_geometry() {
+    use photocraft_doc::{GradientStyle, PathOp, ShapeStroke, StrokeAlign};
+    let mut doc = document(ColorMode::Rgb, SampleType::U8);
+    let mut layer = shape();
+    layer.opacity = 0.6;
+    let LayerContent::Shape(s) = &mut layer.content else { panic!("shape fixture") };
+    s.fill = Some(Fill::gradient(
+        vec![(0.0, photocraft_color::Color::rgb(0.0, 1.0, 0.0)), (1.0, photocraft_color::Color::rgb(0.0, 0.0, 1.0))],
+        0.0,
+        1.0,
+        GradientStyle::Linear,
+        false,
+    ));
+    s.path.subpaths.push(Subpath::polygon(&[(2.0, 0.1), (2.7, 0.1), (2.7, 0.3)]).with_op(PathOp::Subtract));
+    s.stroke = Some(ShapeStroke { width: 0.5, align: StrokeAlign::Inside, dashes: vec![2.0, 1.0], ..Default::default() });
+    doc.layers.push(layer);
+    let (pdf, result) = parsed(&doc, &PdfOptions::default());
+    let page = String::from_utf8(pdf.get_page_content(pdf.get_pages()[&1]).unwrap()).unwrap();
+    assert!(page.contains("/Vector0 Do"));
+    let paths = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|n| n == b"Form"))
+        .filter_map(|s| s.decompressed_content().ok())
+        .map(|b| String::from_utf8(b).unwrap())
+        .collect::<String>();
+    assert!(paths.contains(" scn") && paths.contains("W* n") && paths.contains("1 w") && paths.contains("[1 0.5 ] 0 d"));
+    assert!(!result.warnings.iter().any(|w| w.contains("rasterized vector/text")));
 }

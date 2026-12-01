@@ -14,6 +14,8 @@ pub struct Prompt {
     pub copy: bool,
     pub record: &'static str,
     pub choice: PdfParams,
+    custom_trim: bool,
+    trim_mm: [f64; 2],
     downsample: bool,
     ppi: f32,
     error: Option<String>,
@@ -28,6 +30,9 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
         return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
     let choice = app.pdf_remembered.clone();
+    let doc = &app.session.active().ok_or_else(|| tl!("No document").to_string())?.doc;
+    let mm_per_pixel = 25.4 / f64::from(doc.resolution_dpi.max(1.0));
+    let natural_trim = [doc.size.width, doc.size.height].map(|px| (f64::from(px) * mm_per_pixel).clamp(0.1, 5080.0));
     let selection = documents::Selection::new(app, app.active_doc_id()?);
     app.pdf_options = Some(Prompt {
         selection,
@@ -35,6 +40,8 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
         path,
         copy,
         record,
+        custom_trim: choice.trim_mm.is_some(),
+        trim_mm: choice.trim_mm.unwrap_or(natural_trim),
         downsample: choice.ppi.is_some(),
         ppi: choice.ppi.unwrap_or(300.0),
         choice,
@@ -88,6 +95,24 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             crate::widgets::checkbox(ui, &mut p.choice.vectors, tl!("Include vector data"));
             ui.label(tl!("Text is exported as outlines. Unsupported effects and vector layers are rasterized with a warning."));
             ui.add_space(8.0);
+            crate::widgets::section_label(ui, tl!("Page size"));
+            let custom = crate::widgets::checkbox(ui, &mut p.custom_trim, tl!("Custom trim size"));
+            if custom.changed() && p.custom_trim {
+                p.downsample = true;
+            }
+            ui.add_enabled_ui(p.custom_trim, |ui| {
+                ui.horizontal(|ui| {
+                    let width = ui.label(tl!("Width"));
+                    let [w, h] = &mut p.trim_mm;
+                    ui.add(egui::DragValue::new(w).range(0.1..=5080.0).speed(0.1).suffix(" mm")).labelled_by(width.id);
+                    let height = ui.label(tl!("Height"));
+                    ui.add(egui::DragValue::new(h).range(0.1..=5080.0).speed(0.1).suffix(" mm")).labelled_by(height.id);
+                });
+                ui.label(tl!("Artwork is scaled proportionally to fit the trim size."));
+            });
+            p.choice.trim_mm = p.custom_trim.then_some(p.trim_mm);
+            crate::widgets::checkbox(ui, &mut p.choice.crop_marks, tl!("Crop marks"));
+            ui.add_space(8.0);
             crate::widgets::section_label(ui, tl!("Image quality"));
             crate::widgets::checkbox(ui, &mut p.downsample, tl!("Downsample raster images"));
             ui.add_enabled_ui(p.downsample, |ui| {
@@ -97,8 +122,7 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 });
             });
             p.choice.ppi = p.downsample.then_some(p.ppi);
-            ui.label(tl!("8-bit images, lossless compression. No upsampling. Page dimensions are unchanged."));
-            ui.label(tl!("No bleed or printer marks are added."));
+            ui.label(tl!("Raster resolution is measured at the exported size. Source pixels are never upsampled."));
             documents::preview(ui, p);
             if let Some(error) = &p.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);

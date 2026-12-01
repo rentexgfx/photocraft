@@ -65,11 +65,17 @@ pub(super) fn shape_content(layer: &ShapeLayer, mode: ColorMode) -> Option<Conte
             dash_offset: f64::from(stroke.dash_offset * stroke.width),
         });
     }
-    // PDF fills one compound path at a time. Joined contours share a winding rule;
-    // separate fill components require PhotoCraft's boolean path operations.
+    let elements = path_elements(&layer.path.subpaths, fill_color.is_some())?;
+    // The print exporter resolves Boolean fill geometry separately from native stroke geometry.
+
+    Some(ContentPath { elements, fill: fill_color, stroke: stroke_command })
+}
+
+/// PDF compound paths support joined contours; other fill components use boolean operations.
+pub(super) fn path_elements(subpaths: &[photocraft_doc::Subpath], fill: bool) -> Option<Vec<PathElement>> {
     let mut elements = Vec::new();
-    for (index, subpath) in layer.path.subpaths.iter().enumerate() {
-        if subpath.knots.len() < 2 || (fill_color.is_some() && index > 0 && subpath.op != PathOp::Join) {
+    for (index, subpath) in subpaths.iter().enumerate() {
+        if subpath.knots.len() < 2 || (fill && index > 0 && subpath.op != PathOp::Join) {
             return None;
         }
         let first = subpath.knots.first()?;
@@ -87,10 +93,10 @@ pub(super) fn shape_content(layer: &ShapeLayer, mode: ColorMode) -> Option<Conte
             elements.push(PathElement::Close);
         }
     }
-    Some(ContentPath { elements, fill: fill_color, stroke: stroke_command })
+    Some(elements)
 }
 
-fn device_color(values: [f32; 4], mode: ColorMode) -> Option<DeviceColor> {
+pub(super) fn device_color(values: [f32; 4], mode: ColorMode) -> Option<DeviceColor> {
     Some(match mode {
         ColorMode::Grayscale => DeviceColor::Gray(f64::from(values[0])),
         ColorMode::Rgb => DeviceColor::Rgb([f64::from(values[0]), f64::from(values[1]), f64::from(values[2])]),
@@ -99,7 +105,7 @@ fn device_color(values: [f32; 4], mode: ColorMode) -> Option<DeviceColor> {
     })
 }
 
-fn content_fill_rule(rule: FillRule) -> ContentFillRule {
+pub(super) fn content_fill_rule(rule: FillRule) -> ContentFillRule {
     match rule {
         FillRule::NonZero => ContentFillRule::NonZero,
         FillRule::EvenOdd => ContentFillRule::EvenOdd,
@@ -199,4 +205,63 @@ mod tests {
         assert!(ops.contains("0 0 0 RG\n"));
         assert!(ops.ends_with("h\nS\n"));
     }
+}
+
+/// Keep the source curves for simple fills. Resolve separate Photoshop components when their
+/// Boolean operators cannot be written as one PDF compound path.
+pub(super) fn fill_elements(path: &photocraft_doc::Path) -> Option<(Vec<PathElement>, ContentFillRule)> {
+    if let Some(elements) = path_elements(&path.subpaths, true) {
+        return Some((elements, content_fill_rule(path.fill_rule)));
+    }
+    use vectorcraft_geom::{BezPath, FillRule as Rule, PathData, PathEl, Point};
+    let components = path.components();
+    let knots = path.subpaths.iter().try_fold(0usize, |n, s| n.checked_add(s.knots.len()))?;
+    if components.len() > 128 || knots > 4096 {
+        return None;
+    }
+    let rule = match path.fill_rule {
+        FillRule::EvenOdd => Rule::EvenOdd,
+        FillRule::NonZero => Rule::NonZero,
+    };
+    let mut operands = Vec::new();
+    let mut ops = Vec::new();
+    for component in components {
+        ops.push(path.effective_op(component.start));
+        let geometry = path_elements(path.subpaths.get(component)?, false)?;
+        let mut bez = BezPath::new();
+        for element in geometry {
+            let pt = |[x, y]: [f64; 2]| Point::new(x, y);
+            match element {
+                PathElement::MoveTo(p) => bez.move_to(pt(p)),
+                PathElement::LineTo(p) => bez.line_to(pt(p)),
+                PathElement::CubicTo(a, b, c) => bez.curve_to(pt(a), pt(b), pt(c)),
+                PathElement::Close => bez.close_path(),
+            }
+        }
+        operands.push(PathData::from_bezpath(&bez));
+    }
+    let operands: Vec<_> = operands.iter().map(|operand| (operand, rule)).collect();
+    let region = vectorcraft_pathops::try_boolean_n(&operands, |inside| {
+        ops.iter().zip(inside).fold(false, |area, (op, &b)| match op {
+            PathOp::Combine | PathOp::Join => area || b,
+            PathOp::Subtract => area && !b,
+            PathOp::Intersect => area && b,
+            PathOp::Exclude => area ^ b,
+        })
+    })
+    .ok()?
+    .to_bezpath();
+    let point = |p: Point| [p.x, p.y];
+    let elements = region
+        .elements()
+        .iter()
+        .map(|el| match *el {
+            PathEl::MoveTo(p) => Some(PathElement::MoveTo(point(p))),
+            PathEl::LineTo(p) => Some(PathElement::LineTo(point(p))),
+            PathEl::CurveTo(a, b, c) => Some(PathElement::CubicTo(point(a), point(b), point(c))),
+            PathEl::ClosePath => Some(PathElement::Close),
+            PathEl::QuadTo(..) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((elements, ContentFillRule::EvenOdd))
 }
